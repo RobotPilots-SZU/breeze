@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 RobotPilots
  * SPDX-License-Identifier: Apache-2.0
  */
-#include <drivers/remote/remote.h>
+#include <drivers/remote.h>
 #include <zephyr/device.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -34,7 +34,7 @@ static struct app_data my_app_data;
  * @param remote_info 仅本次回调有效的只读快照，实际业务须检查 err/is_online。
  * @param user_data 应用统计对象。
  */
-static void remote_data_ready(const struct device *dev, const remote_info_t *remote_info,
+static void remote_data_ready(const struct device *dev, const rc_sensor_t *remote_info,
 			      void *user_data)
 {
 	ARG_UNUSED(dev);
@@ -67,7 +67,7 @@ int main(void)
 		return -1;
 	}
 	while (1) {
-		remote_info_t remote_info;
+		rc_sensor_t remote_info;
 		int ret = remote_read(remote_dev, &remote_info);
 		if (ret < 0) {
 			LOG_ERR("Failed to read remote: %d", ret);

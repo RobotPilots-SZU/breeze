@@ -1,4 +1,4 @@
-/* breeze/include/drivers/remote/remote.h */
+/* breeze/include/drivers/remote.h */
 /*
  * Copyright (c) 2025 RobotPilots
  * SPDX-License-Identifier: Apache-2.0
@@ -176,7 +176,7 @@ typedef struct {
 	rc_sensor_info_t info; ///< 独立的数据及按键状态副本
 	bool is_online;        ///< 当前在线状态；离线时信号保留最后值
 	dev_errno_t err;       ///< 当前错误状态，使用数据前应同时检查
-} remote_info_t;
+} rc_sensor_t;
 
 /**
  * @brief 接收整帧处理后的数据通知。
@@ -190,13 +190,13 @@ typedef struct {
  * @param remote_info 本次整帧处理后的只读快照。
  * @param user_data 注册时提供的应用上下文。
  */
-typedef void (*remote_data_ready_cb_t)(const struct device *dev, const remote_info_t *remote_info,
+typedef void (*remote_data_ready_cb_t)(const struct device *dev, const rc_sensor_t *remote_info,
 				       void *user_data);
 
 /** 驱动操作表；应用通过下面的统一入口调用。 */
 struct remote_driver_api {
 	int (*read)(const struct device *dev,
-		    remote_info_t *remote_info); ///< 复制状态
+		    rc_sensor_t *remote_info); ///< 复制状态
 	int (*set_data_ready_cb)(const struct device *dev, remote_data_ready_cb_t cb,
 				 void *user_data); ///< 注册或取消整帧通知
 };
@@ -215,7 +215,7 @@ struct remote_driver_api {
  * @retval -ENODEV 设备尚未就绪。
  * @retval -ENOSYS 设备未提供读取操作。
  */
-static inline int remote_read(const struct device *dev, remote_info_t *remote_info)
+static inline int remote_read(const struct device *dev, rc_sensor_t *remote_info)
 {
 	if (dev == NULL || remote_info == NULL) {
 		return -EINVAL;
