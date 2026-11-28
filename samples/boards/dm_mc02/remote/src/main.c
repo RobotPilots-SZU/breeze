@@ -58,6 +58,8 @@ static int remote_app_init(void)
 	return remote_set_data_ready_cb(remote_dev, remote_data_ready, &my_app_data);
 }
 
+rc_sensor_t remote_info;
+
 /**
  * @brief 每 100ms 读取一个完整快照并显示，不承担组帧和按键更新。
  */
@@ -67,7 +69,6 @@ int main(void)
 		return -1;
 	}
 	while (1) {
-		rc_sensor_t remote_info;
 		int ret = remote_read(remote_dev, &remote_info);
 		if (ret < 0) {
 			LOG_ERR("Failed to read remote: %d", ret);
@@ -94,8 +95,8 @@ int main(void)
 			       info->mode_switch);
 #else
 			printk(" UPTIME: %-8u |  S1: %d  S2: %d\n",
-			       (uint32_t)atomic_get(&my_app_data.last_receive_time),
-			       info->s1, info->s2);
+			       (uint32_t)atomic_get(&my_app_data.last_receive_time), info->s1,
+			       info->s2);
 #endif
 			printk(" ERROR: %d\n", remote_info.err);
 			printk("----------------------------------------------\n");
