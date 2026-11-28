@@ -1,6 +1,6 @@
 # 遥控器驱动
 
-DT7 和 VT13 使用同一套应用接口，声明在 [remote.h](../../include/drivers/remote/remote.h) 中。驱动会自动接收、组帧、解析数据，并维护按键状态和在线状态。应用只需要获取设备、读取数据，按需注册数据回调。
+DT7 和 VT13 使用同一套应用接口，声明在 [remote.h](../../include/drivers/remote.h) 中。驱动会自动接收、组帧、解析数据，并维护按键状态和在线状态。应用只需要获取设备、读取数据，按需注册数据回调。
 
 ## 接入设备
 
@@ -19,7 +19,7 @@ CONFIG_UART_ASYNC_API=y
 在应用初始化函数中获取遥控器设备，并检查是否就绪：
 
 ```c
-#include <drivers/remote/remote.h>
+#include <drivers/remote.h>
 #include <zephyr/kernel.h>
 
 const struct device *remote_dev = DEVICE_DT_GET(DT_NODELABEL(remote_dt7));
@@ -33,13 +33,13 @@ if (!device_is_ready(remote_dev)) {
 ## 读取当前数据
 
 ```c
-int remote_read(const struct device *dev, remote_info_t *remote_info);
+int remote_read(const struct device *dev, rc_sensor_t *remote_info);
 ```
 
 `remote_read()` 会立即复制当前状态，不等待下一帧。应用得到的是独立副本，修改它不会影响驱动。
 
 ```c
-remote_info_t remote_info;
+rc_sensor_t remote_info;
 int ret = remote_read(remote_dev, &remote_info);
 
 if (ret == 0 && remote_info.is_online && remote_info.err == NORMAL) {
@@ -49,7 +49,7 @@ if (ret == 0 && remote_info.is_online && remote_info.err == NORMAL) {
 
 返回 `0` 表示数据读取成功，上电后尚未收到遥控帧时，也能成功读取数据，此时 `is_online` 为 `false`。
 
-`remote_info_t` 是数据类型，其中常用的内容如下：
+`rc_sensor_t` 是数据类型，其中常用的内容如下：
 
 | 字段 | 含义 |
 | --- | --- |
@@ -81,7 +81,7 @@ int remote_set_data_ready_cb(const struct device *dev,
 
 ```c
 void on_remote_data(const struct device *dev,
-                    const remote_info_t *remote_info,
+                    const rc_sensor_t *remote_info,
                     void *user_data);
 ```
 
@@ -114,7 +114,7 @@ remote_set_data_ready_cb(remote_dev, NULL, NULL);
 | `mouse_btn_m` | 仅 VT13；DT7 中 `value` 为 `0`，`status` 为 `KEY_BOARD_RELEASE` |
 | `stop`、`left_button`、`right_button`、`shutter` | 仅 VT13；DT7 中固定为 `0` |
 
-不适用字段中的占位值不代表真实输入。其他字段说明见 [remote.h](../../include/drivers/remote/remote.h)。
+不适用字段中的占位值不代表真实输入。其他字段说明见 [remote.h](../../include/drivers/remote.h)。
 
 键鼠按键可以直接读取 `value` 和 `status`，例如 `info.W.value`、`info.W.status`：
 

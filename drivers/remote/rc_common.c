@@ -224,7 +224,7 @@ static void rc_parser_handle_frame(struct remote_data *data, atomic_val_t genera
 {
 	const struct remote_config *cfg = data->dev->config;
 	const struct remote_protocol *protocol = cfg->protocol;
-	remote_info_t remote_info;
+	rc_sensor_t remote_info;
 	remote_data_ready_cb_t cb;
 	void *user_data;
 
@@ -482,7 +482,7 @@ static void rc_tick(struct k_timer *timer)
 /**
  * @brief 持锁复制当前状态；参数和设备就绪状态由公共入口检查。
  */
-static int rc_read(const struct device *dev, remote_info_t *remote_info)
+static int rc_read(const struct device *dev, rc_sensor_t *remote_info)
 {
 	struct remote_data *data = dev->data;
 	k_spinlock_key_t key = k_spin_lock(&data->state_lock);
@@ -525,7 +525,7 @@ int remote_init(const struct device *dev)
 	}
 
 	data->dev = dev;
-	data->remote_info = (remote_info_t){
+	data->remote_info = (rc_sensor_t){
 		.info = {.s1 = RC_SW_MID, .s2 = RC_SW_MID},
 		.is_online = false,
 		.err = NORMAL,
