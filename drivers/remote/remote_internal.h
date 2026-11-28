@@ -4,7 +4,7 @@
 #ifndef REMOTE_INTERNAL_H_
 #define REMOTE_INTERNAL_H_
 
-#include <drivers/remote/remote.h>
+#include <drivers/remote.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
@@ -47,7 +47,7 @@ struct remote_rx_chunk {
 /** 每设备独立的运行状态；应用不能直接访问。 */
 struct remote_data {
 	const struct device *dev;                          ///< 所属遥控器设备
-	remote_info_t remote_info;                        ///< 当前对外状态
+	rc_sensor_t remote_info;                        ///< 当前对外状态
 	struct k_spinlock state_lock;                      ///< 保护快照、状态历史及回调注册对
 	remote_data_ready_cb_t cb;                         ///< 整帧处理后的应用回调
 	void *user_data;                                   ///< 与 cb 一起受锁保护的上下文
