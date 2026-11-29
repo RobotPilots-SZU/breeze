@@ -240,22 +240,22 @@ static void rc_parser_handle_frame(struct remote_data *data, atomic_val_t genera
 	}
 	rc_sensor_info_t *info = &data->remote_info.info;
 	protocol->parse(data->frame, info);
-	info->W.value = KEY_PRESSED_W(info);
-	info->S.value = KEY_PRESSED_S(info);
-	info->A.value = KEY_PRESSED_A(info);
-	info->D.value = KEY_PRESSED_D(info);
-	info->Shift.value = KEY_PRESSED_SHIFT(info);
-	info->Ctrl.value = KEY_PRESSED_CTRL(info);
-	info->Q.value = KEY_PRESSED_Q(info);
-	info->E.value = KEY_PRESSED_E(info);
-	info->R.value = KEY_PRESSED_R(info);
-	info->F.value = KEY_PRESSED_F(info);
-	info->G.value = KEY_PRESSED_G(info);
-	info->Z.value = KEY_PRESSED_Z(info);
-	info->X.value = KEY_PRESSED_X(info);
-	info->C.value = KEY_PRESSED_C(info);
-	info->V.value = KEY_PRESSED_V(info);
-	info->B.value = KEY_PRESSED_B(info);
+	info->W.value = (info->key_v & RC_KEY_W) != 0;
+	info->S.value = (info->key_v & RC_KEY_S) != 0;
+	info->A.value = (info->key_v & RC_KEY_A) != 0;
+	info->D.value = (info->key_v & RC_KEY_D) != 0;
+	info->Shift.value = (info->key_v & RC_KEY_SHIFT) != 0;
+	info->Ctrl.value = (info->key_v & RC_KEY_CTRL) != 0;
+	info->Q.value = (info->key_v & RC_KEY_Q) != 0;
+	info->E.value = (info->key_v & RC_KEY_E) != 0;
+	info->R.value = (info->key_v & RC_KEY_R) != 0;
+	info->F.value = (info->key_v & RC_KEY_F) != 0;
+	info->G.value = (info->key_v & RC_KEY_G) != 0;
+	info->Z.value = (info->key_v & RC_KEY_Z) != 0;
+	info->X.value = (info->key_v & RC_KEY_X) != 0;
+	info->C.value = (info->key_v & RC_KEY_C) != 0;
+	info->V.value = (info->key_v & RC_KEY_V) != 0;
+	info->B.value = (info->key_v & RC_KEY_B) != 0;
 
 	data->offline_cnt = 0;
 	data->rx_recover_pending = false;

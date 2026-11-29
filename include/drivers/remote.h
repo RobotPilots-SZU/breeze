@@ -37,65 +37,25 @@ extern "C" {
 #define RC_TB_MD ((uint16_t)3)
 #define RC_TB_DN ((uint16_t)2)
 
-/* ----------------------- Key Definition-------------------------------- */
-
-#define KEY_PRESSED_OFFSET_W     ((uint16_t)0x01 << 0)
-#define KEY_PRESSED_OFFSET_S     ((uint16_t)0x01 << 1)
-#define KEY_PRESSED_OFFSET_A     ((uint16_t)0x01 << 2)
-#define KEY_PRESSED_OFFSET_D     ((uint16_t)0x01 << 3)
-#define KEY_PRESSED_OFFSET_SHIFT ((uint16_t)0x01 << 4)
-#define KEY_PRESSED_OFFSET_CTRL  ((uint16_t)0x01 << 5)
-#define KEY_PRESSED_OFFSET_Q     ((uint16_t)0x01 << 6)
-#define KEY_PRESSED_OFFSET_E     ((uint16_t)0x01 << 7)
-#define KEY_PRESSED_OFFSET_R     ((uint16_t)0x01 << 8)
-#define KEY_PRESSED_OFFSET_F     ((uint16_t)0x01 << 9)
-#define KEY_PRESSED_OFFSET_G     ((uint16_t)0x01 << 10)
-#define KEY_PRESSED_OFFSET_Z     ((uint16_t)0x01 << 11)
-#define KEY_PRESSED_OFFSET_X     ((uint16_t)0x01 << 12)
-#define KEY_PRESSED_OFFSET_C     ((uint16_t)0x01 << 13)
-#define KEY_PRESSED_OFFSET_V     ((uint16_t)0x01 << 14)
-#define KEY_PRESSED_OFFSET_B     ((uint16_t)0x01 << 15)
-
-/* ----------------------- Macro Helpers (accepts rc_sensor_info_t ptr)
- * -------------------------------- */
-#define REMOTE_SW1_VALUE(p)         ((p)->s1)
-#define REMOTE_SW2_VALUE(p)         ((p)->s2)
-#define REMOTE_LEFT_CH_LR_VALUE(p)  ((p)->ch2)
-#define REMOTE_LEFT_CH_UD_VALUE(p)  ((p)->ch3)
-#define REMOTE_RIGH_CH_LR_VALUE(p)  ((p)->ch0)
-#define REMOTE_RIGH_CH_UD_VALUE(p)  ((p)->ch1)
-#define REMOTE_THUMB_WHEEL_VALUE(p) ((p)->thumbwheel.value)
-
-#define REMOTE_SW1_UP(p)   ((p)->s1 == RC_SW_UP)
-#define REMOTE_SW1_MID(p)  ((p)->s1 == RC_SW_MID)
-#define REMOTE_SW1_DOWN(p) ((p)->s1 == RC_SW_DOWN)
-#define REMOTE_SW2_UP(p)   ((p)->s2 == RC_SW_UP)
-#define REMOTE_SW2_MID(p)  ((p)->s2 == RC_SW_MID)
-#define REMOTE_SW2_DOWN(p) ((p)->s2 == RC_SW_DOWN)
-
-#define MOUSE_X_MOVE_SPEED(p)   ((p)->mouse_vx)
-#define MOUSE_Y_MOVE_SPEED(p)   ((p)->mouse_vy)
-#define MOUSE_Z_MOVE_SPEED(p)   ((p)->mouse_vz)
-#define MOUSE_PRESSED_LEFT(p)   ((p)->mouse_btn_l.value == 1)
-#define MOUSE_PRESSED_RIGHT(p)  ((p)->mouse_btn_r.value == 1)
-#define MOUSE_PRESSED_MIDDLE(p) ((p)->mouse_btn_m.value == 1)
-#define KEY_PRESSED(p)          ((p)->key_v)
-#define KEY_PRESSED_W(p)        (((p)->key_v & KEY_PRESSED_OFFSET_W) != 0)
-#define KEY_PRESSED_S(p)        (((p)->key_v & KEY_PRESSED_OFFSET_S) != 0)
-#define KEY_PRESSED_A(p)        (((p)->key_v & KEY_PRESSED_OFFSET_A) != 0)
-#define KEY_PRESSED_D(p)        (((p)->key_v & KEY_PRESSED_OFFSET_D) != 0)
-#define KEY_PRESSED_Q(p)        (((p)->key_v & KEY_PRESSED_OFFSET_Q) != 0)
-#define KEY_PRESSED_E(p)        (((p)->key_v & KEY_PRESSED_OFFSET_E) != 0)
-#define KEY_PRESSED_G(p)        (((p)->key_v & KEY_PRESSED_OFFSET_G) != 0)
-#define KEY_PRESSED_X(p)        (((p)->key_v & KEY_PRESSED_OFFSET_X) != 0)
-#define KEY_PRESSED_Z(p)        (((p)->key_v & KEY_PRESSED_OFFSET_Z) != 0)
-#define KEY_PRESSED_C(p)        (((p)->key_v & KEY_PRESSED_OFFSET_C) != 0)
-#define KEY_PRESSED_B(p)        (((p)->key_v & KEY_PRESSED_OFFSET_B) != 0)
-#define KEY_PRESSED_V(p)        (((p)->key_v & KEY_PRESSED_OFFSET_V) != 0)
-#define KEY_PRESSED_F(p)        (((p)->key_v & KEY_PRESSED_OFFSET_F) != 0)
-#define KEY_PRESSED_R(p)        (((p)->key_v & KEY_PRESSED_OFFSET_R) != 0)
-#define KEY_PRESSED_CTRL(p)     (((p)->key_v & KEY_PRESSED_OFFSET_CTRL) != 0)
-#define KEY_PRESSED_SHIFT(p)    (((p)->key_v & KEY_PRESSED_OFFSET_SHIFT) != 0)
+/** 键盘原始位图 key_v 的按键掩码，可按位组合。 */
+typedef enum {
+	RC_KEY_W     = 1U << 0,  ///< W 键掩码
+	RC_KEY_S     = 1U << 1,  ///< S 键掩码
+	RC_KEY_A     = 1U << 2,  ///< A 键掩码
+	RC_KEY_D     = 1U << 3,  ///< D 键掩码
+	RC_KEY_SHIFT = 1U << 4,  ///< Shift 键掩码
+	RC_KEY_CTRL  = 1U << 5,  ///< Ctrl 键掩码
+	RC_KEY_Q     = 1U << 6,  ///< Q 键掩码
+	RC_KEY_E     = 1U << 7,  ///< E 键掩码
+	RC_KEY_R     = 1U << 8,  ///< R 键掩码
+	RC_KEY_F     = 1U << 9,  ///< F 键掩码
+	RC_KEY_G     = 1U << 10, ///< G 键掩码
+	RC_KEY_Z     = 1U << 11, ///< Z 键掩码
+	RC_KEY_X     = 1U << 12, ///< X 键掩码
+	RC_KEY_C     = 1U << 13, ///< C 键掩码
+	RC_KEY_V     = 1U << 14, ///< V 键掩码
+	RC_KEY_B     = 1U << 15, ///< B 键掩码
+} rc_key_mask_t;
 
 /** 遥控器状态码。 */
 typedef enum {
@@ -162,7 +122,7 @@ typedef struct {
 	key_board_info_t B;           ///< B 键状态
 	key_board_info_t Shift;       ///< Shift 键状态
 	key_board_info_t Ctrl;        ///< Ctrl 键状态
-	uint16_t key_v;               ///< 键盘原始位图，位定义使用 KEY_PRESSED_OFFSET_*
+	uint16_t key_v;               ///< 键盘原始位图，按键掩码见 rc_key_mask_t 的 RC_KEY_*
 	uint8_t stop;                 ///< 仅 VT13：暂停键，0 松开、1 按下；DT7 中固定为 0
 	uint8_t left_button;          ///< 仅 VT13：左自定义键，0 松开、1 按下；DT7 中固定为 0
 	uint8_t right_button;         ///< 仅 VT13：右自定义键，0 松开、1 按下；DT7 中固定为 0

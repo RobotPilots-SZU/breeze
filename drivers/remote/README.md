@@ -116,6 +116,8 @@ remote_set_data_ready_cb(remote_dev, NULL, NULL);
 
 不适用字段中的占位值不代表真实输入。其他字段说明见 [remote.h](../../include/drivers/remote.h)。
 
+应用直接访问结构成员即可，不再提供成员访问快捷宏。需要读取原始键盘位图 `key_v` 时，使用 `rc_key_mask_t` 中的 `RC_KEY_*` 枚举，例如 `(info.key_v & RC_KEY_W) != 0` 判断 W 是否按下；`key_v` 本身仍为 `uint16_t`。
+
 键鼠按键可以直接读取 `value` 和 `status`，例如 `info.W.value`、`info.W.status`：
 
 - `value` 为 `0` 或 `1`，表示松开或按下；`KEY_BOARD_RELEASE` 表示已松开。
