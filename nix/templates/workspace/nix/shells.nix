@@ -1,16 +1,26 @@
 { ... }:
 {
-  perSystem = { inputs', pkgs, ... }:
-  let
-    inherit (inputs') breeze;
-  in {
-    devShells.default = pkgs.mkShell {
-      name = "breeze-modules-dev-shell";
-      inputsFrom = [ breeze.devShells.development ];
-      packages = (with pkgs; [
-          # 在这里按需添加其他包
-
-      ]);
+  perSystem =
+    { inputs', ... }:
+    let
+      inherit (inputs') breeze;
+      native = breeze.devShells.native.overrideAttrs (old: {
+        nativeBuildInputs = [
+          # 在这里添加其他包
+        ]
+        ++ (old.nativeBuildInputs or [ ]);
+      });
+      arm = breeze.devShells.arm.overrideAttrs (old: {
+        nativeBuildInputs = [
+          # 在这里添加其他包
+        ]
+        ++ (old.nativeBuildInputs or [ ]);
+      });
+    in
+    {
+      devShells = {
+        inherit native arm;
+        default = arm;
+      };
     };
-  };
 }
