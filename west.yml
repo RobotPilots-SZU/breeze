@@ -13,9 +13,18 @@ manifest:
     - name: breeze-app-template
       revision: main
       path: breeze-app/breeze-app-template
+    - name: breeze-modules
+      path: breeze-modules
+      revision: main
+    - name: algo
+      revision: main
+      path: algo
+    - name: ramenx
+      path: ramenx
+      revision: main
     - name: zephyr
       remote: upstream
-      revision: main
+      revision: v4.5.0
       path: zephyr
       import:
         path-prefix: breeze-sdk
