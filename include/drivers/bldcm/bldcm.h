@@ -94,6 +94,42 @@ extern "C"
         MOTOR_DM                = 1u << 6,
     } motor_rx_valid_t;
 
+    typedef enum motor_capability_t
+    {
+        MOTOR_CAP_TORQUE = 1u << 0,
+        MOTOR_CAP_SPEED = 1u << 1,
+        MOTOR_CAP_POSITION = 1u << 2,
+    } motor_capability_t;
+
+    typedef struct motor_config_t
+    {
+        uint16_t encoder_counts_per_motor_rev;
+        uint8_t transmission_ratio;
+        float position_min_deg;
+        float position_max_deg;
+        float speed_min_rpm;
+        float speed_max_rpm;
+        float torque_min_nm;
+        float torque_max_nm;
+    } motor_config_t;
+
+    typedef enum motor_report_valid_t
+    {
+        MOTOR_REPORT_VALID_ANGLE = 1u << 0,
+        MOTOR_REPORT_VALID_SPEED = 1u << 1,
+        MOTOR_REPORT_VALID_TORQUE = 1u << 2,
+        MOTOR_REPORT_VALID_TEMPERATURE = 1u << 3,
+    } motor_report_valid_t;
+
+    typedef struct motor_report_t
+    {
+        float angle_deg;
+        float speed_rpm;
+        float torque_nm;
+        int16_t temperature_c;
+        uint32_t valid_mask;
+    } motor_report_t;
+
     /**
      * @brief 掩码判断接收数据字段是否有效
      *
@@ -148,6 +184,12 @@ extern "C"
     typedef int (*motor_api_enable)(const struct device *dev);
 
     typedef int (*motor_api_stop)(const struct device *dev);
+    typedef const motor_config_t *(*motor_api_get_config)(const struct device *dev);
+    typedef uint32_t (*motor_api_get_capabilities)(const struct device *dev);
+    typedef int (*motor_api_set_torque)(const struct device *dev, float torque_nm);
+    typedef int (*motor_api_set_speed)(const struct device *dev, float speed_rpm);
+    typedef int (*motor_api_set_position)(const struct device *dev, float position_deg);
+    typedef int (*motor_api_get_report)(const struct device *dev, motor_report_t *report);
 
     typedef struct lk_special_api lk_special_api_t;
     typedef struct dm_special_api dm_special_api_t;
@@ -162,6 +204,12 @@ extern "C"
         motor_api_disable disable;
         motor_api_enable enable;
         motor_api_stop stop;
+        motor_api_get_config get_config;
+        motor_api_get_capabilities get_capabilities;
+        motor_api_set_torque set_torque;
+        motor_api_set_speed set_speed;
+        motor_api_set_position set_position;
+        motor_api_get_report get_report;
         union{
             const lk_special_api_t *lk_api;
             const dm_special_api_t *dm_api;
@@ -247,6 +295,60 @@ extern "C"
             return -ENOSYS;
         }
         return api->stop(dev);
+    }
+
+    static inline const motor_config_t *motor_get_config(const struct device *dev)
+    {
+        const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
+        if(!api || !api->get_config) {
+            return NULL;
+        }
+        return api->get_config(dev);
+    }
+
+    static inline uint32_t motor_get_capabilities(const struct device *dev)
+    {
+        const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
+        if(!api || !api->get_capabilities) {
+            return 0;
+        }
+        return api->get_capabilities(dev);
+    }
+
+    static inline int motor_set_torque(const struct device *dev, float torque_nm)
+    {
+        const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
+        if(!api || !api->set_torque) {
+            return -ENOSYS;
+        }
+        return api->set_torque(dev, torque_nm);
+    }
+
+    static inline int motor_set_speed(const struct device *dev, float speed_rpm)
+    {
+        const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
+        if(!api || !api->set_speed) {
+            return -ENOSYS;
+        }
+        return api->set_speed(dev, speed_rpm);
+    }
+
+    static inline int motor_set_position(const struct device *dev, float position_deg)
+    {
+        const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
+        if(!api || !api->set_position) {
+            return -ENOSYS;
+        }
+        return api->set_position(dev, position_deg);
+    }
+
+    static inline int motor_get_report(const struct device *dev, motor_report_t *report)
+    {
+        const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
+        if(!api || !api->get_report) {
+            return -ENOSYS;
+        }
+        return api->get_report(dev, report);
     }
 
 

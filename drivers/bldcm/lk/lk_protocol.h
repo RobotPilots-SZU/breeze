@@ -84,14 +84,26 @@ typedef enum {
  * motor-id: DTS string -> const char*
  * control-mode: DTS enum -> DT_ENUM_IDX
  */
+typedef enum {
+	MOTOR_LK_TYPE_UNKNOWN,
+	MOTOR_LK_TYPE_MG,
+	MOTOR_LK_TYPE_MF,
+	MOTOR_LK_TYPE_MS,
+	MOTOR_LK_TYPE_MH,
+} motor_lk_type_t;
+
+typedef enum {
+	MOTOR_LK_MODE_MULTI_TORQUE,
+	MOTOR_LK_MODE_SINGLE_CONTROL,
+} motor_lk_control_mode_t;
+
 typedef struct motor_lk_cfg {
+	motor_config_t common;
 	uint16_t tx_id;
 	uint16_t rx_id;
-	int8_t motor_type;
+	motor_lk_type_t motor_type;
 	const char *motor_label;
-	int8_t control_mode;
-	uint16_t motor_encoder;
-	uint8_t transmission_ratio;
+	motor_lk_control_mode_t control_mode;
 	const struct device *can_dev;
 #if defined(CONFIG_CAN_RX_MANAGER)
 	const struct device *rx_mgr; // 可选：接收管理器
@@ -104,6 +116,9 @@ typedef struct motor_lk_cfg {
 typedef struct motor_lk_data {
 	smotor_data_t motor_data;
 	motor_lk_single_data_t *single_data;        // 单电机专用数据，仅在单电机控制模式下使用
+	uint16_t last_encoder;
+	bool encoder_initialized;
+	float accumulated_angle_deg;
     uint16_t Tx_feq;                            // 发送频率，单位Hz，0表示仅手动发送
     struct k_spinlock lock;                     // 保护 motor_data 的自旋锁，防止接收更新和心跳检测冲突
     bool registered;
@@ -209,7 +224,7 @@ static inline int motor_lk_readstate2(motor_lk_data_t *data, const struct can_fr
 	data->motor_data.rx_data.specific_data.lk.temp = (int8_t)(frame->data[1]);
 	data->motor_data.rx_data.speed = (int16_t)(frame->data[5] << 8 | frame->data[4]);
 	data->motor_data.rx_data.encoder = (uint16_t)(frame->data[7] << 8 | frame->data[6]);
-	if (cfg->motor_type == 3) // MS电机输出功率,MG,MF电机输出扭矩
+	if (cfg->motor_type == MOTOR_LK_TYPE_MS) // MS电机输出功率,MG,MF电机输出扭矩
 	{
 		data->motor_data.rx_data.specific_data.lk.power = (int16_t)(frame->data[3] << 8 | frame->data[2]);
 		data->motor_data.rx_data.valid_mask = (uint32_t)(MOTOR_RX_VALID_ENCODER |
@@ -244,7 +259,7 @@ static inline int motor_lk_readstate3(motor_lk_data_t *data, const struct can_fr
 	}
 
 	// MS电机不支持READ_MOTOR_STATE3命令
-	if(cfg->motor_type == 3)
+	if(cfg->motor_type == MOTOR_LK_TYPE_MS)
 	{
 		LOG_ERR("[lk_motor_err] MS motor does not support readstate3");
 		return -EINVAL;
@@ -317,7 +332,7 @@ static inline int motor_lk_readparam(motor_lk_data_t *data, const struct can_fra
         return -EINVAL;
     }
     // 多电机控制下是用不到这个命令的，因此也不会分配内存
-    if (cfg->control_mode == 0)
+    if (cfg->control_mode == MOTOR_LK_MODE_MULTI_TORQUE)
     {
         LOG_ERR("[lk_motor_err] multicontrol mode does not support readparam");
 	    return -EINVAL;
@@ -397,7 +412,7 @@ static inline int motor_lk_readencoder(motor_lk_data_t *data, const struct can_f
         LOG_ERR("[lk_motor_err] cmd_id not match");
         return -EINVAL;
     }
-    if (cfg->control_mode == 0) {
+    if (cfg->control_mode == MOTOR_LK_MODE_MULTI_TORQUE) {
 	    LOG_ERR("[lk_motor_err] multicontrol mode does not support readencoder");
 	    return -EINVAL;
     }
@@ -431,7 +446,7 @@ static inline int motor_lk_readmultiencoder(motor_lk_data_t *data, const struct 
         LOG_ERR("[lk_motor_err] cmd_id not match");
         return -EINVAL;
     }
-    if (cfg->control_mode == 0) {
+    if (cfg->control_mode == MOTOR_LK_MODE_MULTI_TORQUE) {
         LOG_ERR("[lk_motor_err] multicontrol mode does not support readmultiencoder");
         return -EINVAL;
     }
@@ -472,7 +487,7 @@ static inline int motor_lk_readsingleencoder(motor_lk_data_t *data, const struct
         LOG_ERR("[lk_motor_err] cmd_id not match");
         return -EINVAL;
     }
-    if (cfg->control_mode == 0) {
+    if (cfg->control_mode == MOTOR_LK_MODE_MULTI_TORQUE) {
         LOG_ERR("[lk_motor_err] multicontrol mode does not support readsingleencoder");
         return -EINVAL;
     }
@@ -899,7 +914,7 @@ static inline int motor_lk_single_openloopcontrol(const struct device *dev, int1
         LOG_ERR("[lk_motor_err] openloopcontrol cfg is NULL");
         return -EINVAL;
     }
-    if (cfg->motor_type != 3)
+    if (cfg->motor_type != MOTOR_LK_TYPE_MS)
     {
         LOG_ERR("[lk_motor_err] openloopcontrol only support MS motor");
         return -EINVAL;
@@ -940,7 +955,7 @@ static inline int motor_lk_single_closedloopcontrol(const struct device *dev, in
         LOG_ERR("[lk_motor_err] closedloopcontrol cfg is NULL");
         return -EINVAL;
     }
-     if (cfg->motor_type == 3)
+     if (cfg->motor_type == MOTOR_LK_TYPE_MS)
     {
         LOG_ERR("[lk_motor_err] closedloopcontrol only support MG/MF/MH motor");
         return -EINVAL;
@@ -982,14 +997,14 @@ static inline int motor_lk_single_speedcontrol(const struct device *dev, double 
         LOG_ERR("[lk_motor_err] speedcontrol cfg is NULL");
         return -EINVAL;
     }
-     if (cfg->motor_type == 3)
+     if (cfg->motor_type == MOTOR_LK_TYPE_MS)
     {
         LOG_ERR("[lk_motor_err] speedcontrol only support MG/MF/MH motor");
         return -EINVAL;
     }
 	int16_t iq = clamp(iqcontrol, -2048, 2048); // 电机的速度控制范围因电机而异
 
-    uint8_t trans_ratio = cfg->transmission_ratio;
+    uint8_t trans_ratio = cfg->common.transmission_ratio;
     int32_t speedControl = (int32_t)(100 * TargetSpeedControl * trans_ratio); // 乘上减速比，得到电机输出轴需要达到的速度值
 
     key = k_spin_lock(&data->lock);
@@ -1026,7 +1041,7 @@ static inline int motor_lk_single_mulposcontrol1(const struct device *dev, doubl
         return -EINVAL;
     }
 
-    uint8_t trans_ratio = cfg->transmission_ratio;
+    uint8_t trans_ratio = cfg->common.transmission_ratio;
     int32_t angleControl = (int32_t)(100 * TargetAngle * trans_ratio); // 乘上减速比，得到电机输出轴需要达到的角度值
 
     key = k_spin_lock(&data->lock);
@@ -1062,7 +1077,7 @@ static inline int motor_lk_single_mulposcontrol2(const struct device *dev, doubl
         LOG_ERR("[lk_motor_err] mulposcontrol2 Invalid arguments");
         return -EINVAL;
     }
-    uint8_t trans_ratio = cfg->transmission_ratio;
+    uint8_t trans_ratio = cfg->common.transmission_ratio;
     int32_t angleControl = (int32_t)(100 * TargetAngle * trans_ratio); // 乘上减速比，得到电机输出轴需要达到的角度值
     uint16_t maxSpeed = (uint16_t)(trans_ratio * TargetMaxSpeed); // 转速也要乘上减速比，得到电机输出轴的转速值
 
@@ -1097,7 +1112,7 @@ static inline int motor_lk_single_sigposcontrol1(const struct device *dev, bool 
         return -EINVAL;
     }
 
-    uint8_t trans_ratio = cfg->transmission_ratio;
+    uint8_t trans_ratio = cfg->common.transmission_ratio;
     uint32_t angleControl = (uint32_t)(100 * TargetAngle * trans_ratio); // 乘上减速比，得到电机输出轴需要达到的角度值
 
     key = k_spin_lock(&data->lock);
@@ -1132,7 +1147,7 @@ static inline int motor_lk_single_sigposcontrol2(const struct device *dev, bool 
         LOG_ERR("[lk_motor_err] sigposcontrol2 Invalid arguments");
         return -EINVAL;
     }
-    uint8_t trans_ratio = cfg->transmission_ratio;
+    uint8_t trans_ratio = cfg->common.transmission_ratio;
     uint32_t angleControl = (uint32_t)(100 * TargetAngle * trans_ratio); // 乘上减速比，得到电机输出轴需要达到的角度值
     uint16_t maxSpeed = (uint16_t)(trans_ratio * TargetMaxSpeed); // 转速也要乘上减速比，得到电机输出轴的转速值
 
@@ -1167,7 +1182,7 @@ static inline int motor_lk_single_increposcontrol1(const struct device *dev, dou
         return -EINVAL;
     }
 
-    uint8_t trans_ratio = cfg->transmission_ratio;
+    uint8_t trans_ratio = cfg->common.transmission_ratio;
     int32_t angleIncre = (int32_t)(100 * TargetAngleIncre * trans_ratio); // 乘上减速比，得到电机输出轴需要达到的增量角度值
 
     key = k_spin_lock(&data->lock);
@@ -1201,7 +1216,7 @@ static inline int motor_lk_single_increposcontrol2(const struct device *dev,doub
         LOG_ERR("[lk_motor_err] increposcontrol2 Invalid arguments");
         return -EINVAL;
     }
-    uint8_t trans_ratio = cfg->transmission_ratio;
+    uint8_t trans_ratio = cfg->common.transmission_ratio;
     int32_t angleIncre = (int32_t)(100 * TargetAngleIncre * trans_ratio); // 乘上减速比，得到电机输出轴需要达到的增量角度值
     uint32_t maxSpeed = (uint32_t)(trans_ratio * TargetMaxSpeed); // 转速也要乘上减速比，得到电机输出轴的转速值
 
@@ -1235,14 +1250,14 @@ static inline int motor_lk_multi_torquecontrol(const struct device *dev, int16_t
     k_spinlock_key_t key;
     switch(cfg->motor_type)
     {
-        case 1: // MG电机
-        case 2: // MF电机
+		case MOTOR_LK_TYPE_MG:
+		case MOTOR_LK_TYPE_MF:
             current = clamp(current, -MGMF_CURRENT_MAX, MGMF_CURRENT_MAX); // 电机的电流和扭矩因电机而异
             break;
-        case 3: // MS电机
+		case MOTOR_LK_TYPE_MS:
             current = clamp(current, -MS_CURRENT_MAX, MS_CURRENT_MAX); // MS电机是电压控制
             break;
-        case 4: // MH电机               // MH电机的限制值未知
+		case MOTOR_LK_TYPE_MH: // MH电机的限制值未知
             break;
         default:
             LOG_ERR("[lk_motor_err] unknown motor type: %d", cfg->motor_type);
@@ -1280,7 +1295,7 @@ static inline int motor_lk_multi_speedcontrol(const struct device *dev, double T
         return -EINVAL;
     }
 
-    uint8_t trans_ratio = cfg->transmission_ratio;
+    uint8_t trans_ratio = cfg->common.transmission_ratio;
 
     int16_t speedValue = (int16_t)(TargetSpeedValue * trans_ratio);
     speedValue = clamp(speedValue, -SPEEDVALUE_MAX, SPEEDVALUE_MAX-1); // 电机的速度控制范围因电机而异
@@ -1310,7 +1325,7 @@ static inline int motor_lk_multi_positcontrol(const struct device *dev, double T
         LOG_ERR("[lk_motor_err] position control only support tx_id 0x282");
         return -EINVAL;
     }
-    uint8_t trans_ratio = cfg->transmission_ratio;
+    uint8_t trans_ratio = cfg->common.transmission_ratio;
     int32_t angleValue = (int32_t)(TargetAngleValue * trans_ratio);
     angleValue = clamp(angleValue, -POSITVALUE_MAX, POSITVALUE_MAX-1); // 电机的位置控制范围因电机而异
     key = k_spin_lock(&data->lock);

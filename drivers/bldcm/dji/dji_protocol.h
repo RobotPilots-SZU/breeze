@@ -38,14 +38,25 @@ LOG_MODULE_REGISTER(motor_dji_can);
  * motor-id: DTS string -> const char*
  * control-mode: DTS enum -> DT_ENUM_IDX
  */
+typedef enum {
+	MOTOR_DJI_TYPE_UNKNOWN,
+	MOTOR_DJI_TYPE_M3508,
+	MOTOR_DJI_TYPE_M2006,
+	MOTOR_DJI_TYPE_M6020,
+} motor_dji_type_t;
+
+typedef enum {
+	MOTOR_DJI_CONTROL_TORQUE,
+	MOTOR_DJI_CONTROL_VELOCITY,
+} motor_dji_control_mode_t;
+
 typedef struct motor_dji_cfg_t {
+    motor_config_t common;
     uint16_t tx_id;
     uint16_t rx_id;
-    int8_t motor_type;
+    motor_dji_type_t motor_type;
     const char *motor_label;
-    int8_t control_mode;
-    uint16_t motor_encoder;
-    uint8_t transmission_ratio;
+    motor_dji_control_mode_t control_mode;
     const struct device *can_dev;
 #if defined(CONFIG_CAN_RX_MANAGER)
     const struct device *rx_mgr;            // 可选：接收管理器
@@ -61,6 +72,9 @@ typedef struct motor_dji_data_t
     uint16_t Tx_feq;                        // 发送频率，单位Hz，0表示仅手动发送
     struct k_spinlock lock;                 // 保护 motor_data 的自旋锁，防止接收更新和心跳检测冲突
     bool registered;
+    uint16_t last_encoder;
+    bool encoder_initialized;
+    float accumulated_angle_deg;
 #if defined(CONFIG_CAN_RX_MANAGER)
     int rxmanager_slot_id;                  // CAN RX管理器 槽位ID
 #endif
@@ -80,7 +94,7 @@ static inline void motor_M3508_fillbuffer(motor_dji_data_t *data, const struct c
     data->motor_data.rx_data.valid_mask = (uint32_t)(MOTOR_RX_VALID_ENCODER |
                                                      MOTOR_RX_VALID_SPEED |
                                                      MOTOR_RX_VALID_IQ |
-                                                     MOTOR_DJI_6020);
+                                                     MOTOR_DJI_3508);
 }
 
 static inline void motor_M2006_fillbuffer(motor_dji_data_t *data, const struct can_frame *frame)

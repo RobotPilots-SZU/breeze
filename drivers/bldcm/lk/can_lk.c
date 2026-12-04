@@ -19,6 +19,31 @@
 int motor_lk_update_heartbeat_status(const struct device *dev);
 int motor_lk_can_heartbeat_probe(const struct device *dev);
 
+static void motor_lk_update_angle(const motor_lk_cfg_t *cfg, motor_lk_data_t *data)
+{
+	const smotor_receive_data_t *rx = &data->motor_data.rx_data;
+	const uint16_t bound = cfg->common.encoder_counts_per_motor_rev;
+	if (!motor_rx_has(rx, MOTOR_RX_VALID_ENCODER) || bound == 0U ||
+	    cfg->common.transmission_ratio == 0U) {
+		return;
+	}
+	const uint16_t encoder = (uint16_t)rx->encoder;
+	if (!data->encoder_initialized) {
+		data->last_encoder = encoder;
+		data->encoder_initialized = true;
+		return;
+	}
+	int32_t delta = (int32_t)encoder - (int32_t)data->last_encoder;
+	if (delta > (int32_t)bound / 2) {
+		delta -= bound;
+	} else if (delta < -(int32_t)bound / 2) {
+		delta += bound;
+	}
+	data->accumulated_angle_deg += (float)delta * 360.0F /
+						       ((float)bound * cfg->common.transmission_ratio);
+	data->last_encoder = encoder;
+}
+
 /**
  * @brief 心跳自动检测工作处理函数
  *
@@ -66,7 +91,7 @@ static void motor_lk_can_rx_handler(const struct can_frame *frame, void *user_da
 	k_spinlock_key_t key = k_spin_lock(&data->lock); // 加锁保护 motor_data
 	data->motor_data.heartbeat_status.is_alive = true;
 	/* 解析 CAN 帧数据 */
-	if (cfg->control_mode == 0) // 处于多电机控制模式
+	if (cfg->control_mode == MOTOR_LK_MODE_MULTI_TORQUE) // 处于多电机控制模式
 	{
 		int ret = motor_lk_multicontrol_iq(data, frame);
 		if (ret != 0) {
@@ -158,6 +183,7 @@ static void motor_lk_can_rx_handler(const struct can_frame *frame, void *user_da
 		}
 		}
 	}
+	motor_lk_update_angle(cfg, data);
 	data->motor_data.heartbeat_status.heartbeat_tick = (uint64_t)k_uptime_get();
 	k_spin_unlock(&data->lock, key);
 }
@@ -182,7 +208,7 @@ static int motor_lk_can_tx_fillbuffer_handler(struct can_frame *frame, void *use
 	 // 加锁保护 motor_data
 	switch(cfg->control_mode)
 	{
-		case 0:             // 多电机控制模式, 只有多电机控制模式下才需要特殊处理
+		case MOTOR_LK_MODE_MULTI_TORQUE:
 		{
 			k_spinlock_key_t key = k_spin_lock(&data->lock);
 			frame->dlc = 8;
@@ -209,7 +235,7 @@ static int motor_lk_can_tx_fillbuffer_handler(struct can_frame *frame, void *use
 			k_spin_unlock(&data->lock, key);
 			return 0;
 		}
-		case 1:                // 单电机控制模式，直接按字节发送
+		case MOTOR_LK_MODE_SINGLE_CONTROL:
 		{	k_spinlock_key_t key = k_spin_lock(&data->lock);
 			memcpy(&frame->data[0], &data->motor_data.tx_data[0], 8);
 			k_spin_unlock(&data->lock, key);
@@ -335,7 +361,7 @@ int motor_lk_can_heartbeat_probe(const struct device *dev)
 	// uint64_t now_probe_tick = (uint64_t)k_uptime_get();
 
 	// 当处于单电机的控制模式下，发送读取电机状态1
-	if(cfg->control_mode != 0)
+	if(cfg->control_mode != MOTOR_LK_MODE_MULTI_TORQUE)
 	{
 		struct can_frame hb_frame = {
 			.dlc = 8,
@@ -396,7 +422,7 @@ int motor_lk_update_heartbeat_status(const struct device *dev)
 		return 0;
 	}
 	// TODO: 原本是打算设定一个probe机制，但是会导致heartbeat>probe,因为同时接收也会更新heartbeat时间戳
-	// if (cfg->control_mode != 0) { // 单电机控制模式，心跳由主动探测触发，探测时间戳为准
+	// if (cfg->control_mode != MOTOR_LK_MODE_MULTI_TORQUE) { // 单电机控制模式，心跳由主动探测触发，探测时间戳为准
 	// 	elapsed = probe_tick - last_tick;
 	// }
 	// else { // 多电机控制模式，心跳由接收回调触发，心跳时间戳为准
@@ -493,6 +519,82 @@ static const smotor_receive_data_t *motor_lk_can_get_rxdata(const struct device 
     return &data->motor_data.rx_data;
 }
 
+static const motor_config_t *motor_lk_get_config(const struct device *dev)
+{
+	const motor_lk_cfg_t *cfg = (const motor_lk_cfg_t *)dev->config;
+	return cfg != NULL ? &cfg->common : NULL;
+}
+
+static uint32_t motor_lk_get_capabilities(const struct device *dev)
+{
+	const motor_lk_cfg_t *cfg = (const motor_lk_cfg_t *)dev->config;
+	if (cfg == NULL) {
+		return 0U;
+	}
+	if (cfg->motor_type != MOTOR_LK_TYPE_MG && cfg->motor_type != MOTOR_LK_TYPE_MF &&
+	    cfg->motor_type != MOTOR_LK_TYPE_MH) {
+		return 0U;
+	}
+	return cfg->control_mode == MOTOR_LK_MODE_SINGLE_CONTROL
+		       ? MOTOR_CAP_SPEED | MOTOR_CAP_POSITION
+		       : 0U;
+}
+
+static int motor_lk_set_speed(const struct device *dev, float speed_rpm)
+{
+	const motor_lk_cfg_t *cfg = (const motor_lk_cfg_t *)dev->config;
+	if (cfg == NULL || !isfinite(speed_rpm)) {
+		return -EINVAL;
+	}
+	if (cfg->motor_type == MOTOR_LK_TYPE_MS || cfg->control_mode != MOTOR_LK_MODE_SINGLE_CONTROL) {
+		return -ENOTSUP;
+	}
+	const float speed_dps = speed_rpm * 6.0F;
+	return single_speedcontrol(dev, CLAMP(speed_dps, -32768.0F, 32767.0F), 0);
+}
+
+static int motor_lk_set_position(const struct device *dev, float position_deg)
+{
+	const motor_lk_cfg_t *cfg = (const motor_lk_cfg_t *)dev->config;
+	if (cfg == NULL || !isfinite(position_deg)) {
+		return -EINVAL;
+	}
+	if (cfg->motor_type == MOTOR_LK_TYPE_MS || cfg->control_mode != MOTOR_LK_MODE_SINGLE_CONTROL) {
+		return -ENOTSUP;
+	}
+	return single_mulposctrl1(dev, position_deg * 100.0F);
+}
+
+static int motor_lk_get_report(const struct device *dev, motor_report_t *report)
+{
+	const motor_lk_cfg_t *cfg = (const motor_lk_cfg_t *)dev->config;
+	motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
+	if (cfg == NULL || data == NULL || report == NULL) {
+		return -EINVAL;
+	}
+	memset(report, 0, sizeof(*report));
+	if (motor_lk_can_get_heartbeat_status(dev) <= 0) {
+		return 0;
+	}
+	k_spinlock_key_t key = k_spin_lock(&data->lock);
+	const smotor_receive_data_t rx_snapshot = data->motor_data.rx_data;
+	report->angle_deg = data->accumulated_angle_deg;
+	k_spin_unlock(&data->lock, key);
+	const smotor_receive_data_t *rx = &rx_snapshot;
+	if (motor_rx_has(rx, MOTOR_RX_VALID_ENCODER) && cfg->common.encoder_counts_per_motor_rev != 0U) {
+		report->valid_mask |= MOTOR_REPORT_VALID_ANGLE;
+	}
+	if (motor_rx_has(rx, MOTOR_RX_VALID_SPEED)) {
+		report->speed_rpm = (float)rx->speed / 6.0F / cfg->common.transmission_ratio;
+		report->valid_mask |= MOTOR_REPORT_VALID_SPEED;
+	}
+	if (motor_rx_has(rx, MOTOR_LK)) {
+		report->temperature_c = rx->specific_data.lk.temp;
+		report->valid_mask |= MOTOR_REPORT_VALID_TEMPERATURE;
+	}
+	return 0;
+}
+
 static const motor_lk_single_data_t *motor_lk_can_get_single_data(const struct device *dev)
 {
 	motor_lk_data_t *data = dev->data;
@@ -539,6 +641,12 @@ const motor_driver_api_t motor_lk_can_api = {
 	.disable = motor_lk_disable,
 	.enable = motor_lk_enable,
 	.stop = motor_lk_stop,
+	.get_config = motor_lk_get_config,
+	.get_capabilities = motor_lk_get_capabilities,
+	.set_torque = NULL,
+	.set_speed = motor_lk_set_speed,
+	.set_position = motor_lk_set_position,
+	.get_report = motor_lk_get_report,
 	.lk_api = &motor_lk_can_special_api,
 };
 
@@ -605,13 +713,15 @@ int motor_lk_can_init(const struct device *dev)
 	static motor_lk_single_data_t motor_lk_single_data_##inst = {                               \
 	};                                                                                         \
 	static const motor_lk_cfg_t motor_lk_cfg_##inst = {                                      \
+		.common = {                                                                             \
+			.encoder_counts_per_motor_rev = (uint16_t)DT_INST_PROP(inst, motor_encoder),       \
+			.transmission_ratio = (uint8_t)DT_INST_PROP(inst, motor_transmission_ratio),       \
+		},                                                                                     \
 		.tx_id = (uint16_t)DT_INST_PROP(inst, tx_id),                                      \
 		.rx_id = (uint16_t)DT_INST_PROP(inst, rx_id),                                      \
 		.motor_label = DT_INST_PROP(inst, label),                                          \
-		.motor_type = (int8_t)MOTOR_LK_TYPE(inst),                                        \
-		.control_mode = (int8_t)MOTOR_LK_CONTROL_MODE(inst),                              \
-		.motor_encoder = (uint16_t)DT_INST_PROP(inst, motor_encoder),                      \
-		.transmission_ratio = (uint8_t)DT_INST_PROP(inst, motor_transmission_ratio),       \
+		.motor_type = (motor_lk_type_t)MOTOR_LK_TYPE(inst),                               \
+		.control_mode = (motor_lk_control_mode_t)MOTOR_LK_CONTROL_MODE(inst),             \
 		.can_dev = DEVICE_DT_GET(DT_INST_PHANDLE(inst, can_bus)),                          \
 		IF_ENABLED(CONFIG_CAN_RX_MANAGER, ( \
             .rx_mgr = COND_CODE_1(DT_INST_NODE_HAS_PROP(inst, rx_manager), \

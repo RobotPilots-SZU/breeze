@@ -17,6 +17,31 @@
 
 int motor_dji_update_heartbeat_status(const struct device *dev);
 
+static void motor_dji_update_angle(const motor_dji_cfg_t *cfg, motor_dji_data_t *data)
+{
+	const smotor_receive_data_t *rx = &data->motor_data.rx_data;
+	if (!motor_rx_has(rx, MOTOR_RX_VALID_ENCODER) || cfg->common.encoder_counts_per_motor_rev == 0U ||
+	    cfg->common.transmission_ratio == 0U) {
+		return;
+	}
+	const uint16_t encoder = (uint16_t)rx->encoder;
+	int32_t delta = (int32_t)encoder - (int32_t)data->last_encoder;
+	const int32_t bound = cfg->common.encoder_counts_per_motor_rev;
+	if (!data->encoder_initialized) {
+		data->last_encoder = encoder;
+		data->encoder_initialized = true;
+		return;
+	}
+	if (delta > bound / 2) {
+		delta -= bound;
+	} else if (delta < -bound / 2) {
+		delta += bound;
+	}
+	data->accumulated_angle_deg += (float)delta * 360.0F /
+						       ((float)bound * cfg->common.transmission_ratio);
+	data->last_encoder = encoder;
+}
+
 #if defined(CONFIG_BLDCM_HEARTBEAT_AUTOCHECK)
 static void motor_dji_hb_work_handler(struct k_work *work)
 {
@@ -65,22 +90,22 @@ static void motor_dji_can_rx_handler(const struct can_frame *frame, void *user_d
     /* 解析 CAN 帧数据 */
     switch (cfg->motor_type)
     {
-        case 1: // MOTOR_DJI_TYPE_M3508
+        case MOTOR_DJI_TYPE_M3508:
         {
             motor_M3508_fillbuffer(data, frame);
             break;
         }
-        case 2: // MOTOR_DJI_TYPE_M2006
+        case MOTOR_DJI_TYPE_M2006:
         {
             motor_M2006_fillbuffer(data, frame);
             break;
         }
-        case 3: // MOTOR_DJI_TYPE_M6020
+        case MOTOR_DJI_TYPE_M6020:
         {
             motor_M6020_fillbuffer(data, frame);
             break;
         }
-        case 0: // MOTOR_UNKNOWN
+        case MOTOR_DJI_TYPE_UNKNOWN:
         default:
         {
             memset(&data->motor_data.rx_data, 0, sizeof(data->motor_data.rx_data));
@@ -88,6 +113,7 @@ static void motor_dji_can_rx_handler(const struct can_frame *frame, void *user_d
             break;
         }
     }
+    motor_dji_update_angle(cfg, data);
     data->motor_data.heartbeat_status.heartbeat_tick = (uint64_t)k_uptime_get();       // 更新心跳时间戳
     k_spin_unlock(&data->lock, key);                           // 解锁
 }
@@ -119,8 +145,8 @@ static int motor_dji_can_tx_fillbuffer_handler(struct can_frame *frame, void *us
     // LOG_INF("motor tx fillbuffer handler called, control_mode=%d, tx_id=%03X", cfg->control_mode, cfg->tx_id);
     switch (cfg->control_mode)
     {
-        case 0: // torque
-        case 1: // velocity
+        case MOTOR_DJI_CONTROL_TORQUE:
+        case MOTOR_DJI_CONTROL_VELOCITY:
         {
             frame->dlc = 8;
             frame->flags = 0;
@@ -182,8 +208,8 @@ static int motor_dji_can_control(const struct device *dev, int16_t current)
     k_spinlock_key_t key = k_spin_lock(&data->lock);
     switch(cfg->control_mode)
     {
-        case 0: // torque
-        case 1: // velocity
+        case MOTOR_DJI_CONTROL_TORQUE:
+        case MOTOR_DJI_CONTROL_VELOCITY:
             data->motor_data.tx_data[0] = (uint8_t)((current >> 8) & 0xFF);
             data->motor_data.tx_data[1] = (uint8_t)(current & 0xFF);
             break;
@@ -193,6 +219,58 @@ static int motor_dji_can_control(const struct device *dev, int16_t current)
     }
     k_spin_unlock(&data->lock, key);
     return 0;
+}
+
+static const motor_config_t *motor_dji_get_config(const struct device *dev)
+{
+    const motor_dji_cfg_t *cfg = (const motor_dji_cfg_t *)dev->config;
+    return cfg != NULL ? &cfg->common : NULL;
+}
+
+static uint32_t motor_dji_get_capabilities(const struct device *dev)
+{
+    ARG_UNUSED(dev);
+    return MOTOR_CAP_TORQUE;
+}
+
+static float motor_dji_torque_to_current(const motor_dji_cfg_t *cfg, float torque_nm)
+{
+    switch (cfg->motor_type) {
+    case MOTOR_DJI_TYPE_M3508:
+        return (torque_nm / (0.02f * (float)cfg->common.transmission_ratio)) *
+               (16384.0f / 20.0f);
+    case MOTOR_DJI_TYPE_M2006:
+        return (torque_nm / (0.18f * (float)cfg->common.transmission_ratio)) *
+               (10000.0f / 10.0f);
+    case MOTOR_DJI_TYPE_M6020:
+        return (torque_nm / (0.741f * (float)cfg->common.transmission_ratio)) *
+               (16384.0f / 3.0f);
+    default:
+        __ASSERT(false, "Unsupported DJI motor type");
+        return 0.0f;
+    }
+}
+
+static float motor_dji_current_to_torque(const motor_dji_cfg_t *cfg, int16_t current)
+{
+	switch (cfg->motor_type) {
+	case MOTOR_DJI_TYPE_M3508: return (float)current / (16384.0f / 20.0f) * 0.02f * cfg->common.transmission_ratio;
+	case MOTOR_DJI_TYPE_M2006: return (float)current / (10000.0f / 10.0f) * 0.18f * cfg->common.transmission_ratio;
+	case MOTOR_DJI_TYPE_M6020: return (float)current / (16384.0f / 3.0f) * 0.741f * cfg->common.transmission_ratio;
+	default: __ASSERT(false, "Unsupported DJI motor type"); return 0.0f;
+	}
+}
+
+static int motor_dji_set_torque(const struct device *dev, float torque_nm)
+{
+    const motor_dji_cfg_t *cfg = (const motor_dji_cfg_t *)dev->config;
+    if (cfg == NULL || !isfinite(torque_nm)) {
+        return -EINVAL;
+    }
+    float current = motor_dji_torque_to_current(cfg, torque_nm);
+    const float current_limit = cfg->motor_type == MOTOR_DJI_TYPE_M2006 ? 10000.0F : 16384.0F;
+    current = CLAMP(current, -current_limit, current_limit);
+    return motor_dji_can_control(dev, (int16_t)lroundf(current));
 }
 
 
@@ -406,6 +484,43 @@ static int motor_dji_can_get_heartbeat_status(const struct device *dev)
     return alive ? 1 : 0;
 }
 
+static int motor_dji_get_report(const struct device *dev, motor_report_t *report)
+{
+    motor_dji_data_t *data = (motor_dji_data_t *)dev->data;
+    const motor_dji_cfg_t *cfg = (const motor_dji_cfg_t *)dev->config;
+    if (data == NULL || cfg == NULL || report == NULL) {
+        return -EINVAL;
+    }
+    memset(report, 0, sizeof(*report));
+    if (motor_dji_can_get_heartbeat_status(dev) <= 0) {
+        return 0;
+    }
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
+    const smotor_receive_data_t rx_snapshot = data->motor_data.rx_data;
+    report->angle_deg = data->accumulated_angle_deg;
+    k_spin_unlock(&data->lock, key);
+    const smotor_receive_data_t *rx = &rx_snapshot;
+    if (motor_rx_has(rx, MOTOR_RX_VALID_ENCODER) && cfg->common.encoder_counts_per_motor_rev != 0U) {
+        report->valid_mask |= MOTOR_REPORT_VALID_ANGLE;
+    }
+    if (motor_rx_has(rx, MOTOR_RX_VALID_SPEED)) {
+        report->speed_rpm = (float)rx->speed / cfg->common.transmission_ratio;
+        report->valid_mask |= MOTOR_REPORT_VALID_SPEED;
+    }
+    if (motor_rx_has(rx, MOTOR_RX_VALID_IQ)) {
+        report->torque_nm = motor_dji_current_to_torque(cfg, rx->iq);
+        report->valid_mask |= MOTOR_REPORT_VALID_TORQUE;
+    }
+    if (motor_rx_has(rx, MOTOR_DJI_3508)) {
+        report->temperature_c = rx->specific_data.m3508.temp;
+        report->valid_mask |= MOTOR_REPORT_VALID_TEMPERATURE;
+    } else if (motor_rx_has(rx, MOTOR_DJI_6020)) {
+        report->temperature_c = rx->specific_data.m6020.temp;
+        report->valid_mask |= MOTOR_REPORT_VALID_TEMPERATURE;
+    }
+    return 0;
+}
+
 static const motor_driver_api_t motor_dji_can_api = {
     .register_motor = motor_dji_can_register_motor,
     .change_tx_feq = motor_dji_can_change_tx_feq,
@@ -416,6 +531,12 @@ static const motor_driver_api_t motor_dji_can_api = {
     .disable = NULL,
     .enable = NULL,
     .stop   = NULL,
+    .get_config = motor_dji_get_config,
+    .get_capabilities = motor_dji_get_capabilities,
+    .set_torque = motor_dji_set_torque,
+    .set_speed = NULL,
+    .set_position = NULL,
+    .get_report = motor_dji_get_report,
 };
 
 /**
@@ -459,6 +580,9 @@ static int motor_dji_can_init(const struct device *dev)
     data->motor_data.rx_data.valid_mask = 0U;
     data->motor_data.heartbeat_status.is_alive = false;
     data->motor_data.heartbeat_status.heartbeat_tick = 0;
+    data->last_encoder = 0;
+    data->encoder_initialized = false;
+    data->accumulated_angle_deg = 0.0f;
 
 #if defined(CONFIG_BLDCM_HEARTBEAT_AUTOCHECK)
     data->dev_self = dev;
@@ -479,15 +603,25 @@ static int motor_dji_can_init(const struct device *dev)
 #define MOTOR_DJI_TYPE(inst) \
     COND_CODE_1(DT_INST_NODE_HAS_PROP(inst, motor_type), (DT_INST_ENUM_IDX(inst, motor_type)), (-1))
 
+#define MOTOR_DJI_TORQUE_MAX(inst) \
+    ((MOTOR_DJI_TYPE(inst) == MOTOR_DJI_TYPE_M3508) ? 0.4f : \
+     ((MOTOR_DJI_TYPE(inst) == MOTOR_DJI_TYPE_M2006) ? 1.8f : \
+      ((MOTOR_DJI_TYPE(inst) == MOTOR_DJI_TYPE_M6020) ? 2.223f : 0.0f)))
+
 #define MOTOR_DJI_DEFINE(inst) \
     static const motor_dji_cfg_t motor_dji_cfg_##inst = { \
+        .common = { \
+            .encoder_counts_per_motor_rev = (uint16_t)DT_INST_PROP(inst, motor_encoder), \
+            .transmission_ratio = (uint8_t)DT_INST_PROP(inst, motor_transmission_ratio), \
+            .speed_min_rpm = -32768.0f, .speed_max_rpm = 32767.0f, \
+            .torque_min_nm = -MOTOR_DJI_TORQUE_MAX(inst) * (float)DT_INST_PROP(inst, motor_transmission_ratio), \
+            .torque_max_nm = MOTOR_DJI_TORQUE_MAX(inst) * (float)DT_INST_PROP(inst, motor_transmission_ratio), \
+        }, \
         .tx_id = (uint16_t)DT_INST_PROP(inst, tx_id), \
         .rx_id = (uint16_t)DT_INST_PROP(inst, rx_id), \
         .motor_label = DT_INST_PROP(inst, label), \
-        .motor_type = (int8_t)MOTOR_DJI_TYPE(inst), \
-        .control_mode = (int8_t)MOTOR_DJI_CONTROL_MODE(inst), \
-        .motor_encoder = (uint16_t)DT_INST_PROP(inst, motor_encoder), \
-        .transmission_ratio = (uint8_t)DT_INST_PROP(inst, motor_transmission_ratio), \
+        .motor_type = (motor_dji_type_t)MOTOR_DJI_TYPE(inst), \
+        .control_mode = (motor_dji_control_mode_t)MOTOR_DJI_CONTROL_MODE(inst), \
         .can_dev = DEVICE_DT_GET(DT_INST_PHANDLE(inst, can_bus)), \
         IF_ENABLED(CONFIG_CAN_RX_MANAGER, ( \
             .rx_mgr = COND_CODE_1(DT_INST_NODE_HAS_PROP(inst, rx_manager), \

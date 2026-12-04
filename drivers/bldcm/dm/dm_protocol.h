@@ -62,13 +62,12 @@ typedef struct dm_param_t
  * control-mode: DTS enum -> DT_ENUM_IDX
  */
 typedef struct motor_dm_cfg_t {
+    motor_config_t common;
     uint16_t tx_id;
     uint16_t rx_id;
-    int8_t motor_type;
+    motor_dm_type_t motor_type;
     const char *motor_label;
-    int8_t control_mode;
-    uint16_t motor_encoder;
-    uint8_t transmission_ratio;
+    motor_dm_mode_t control_mode;
     const dm_param_t param_limit;           // 上位机设定的参数限幅，必须要和固件对应起来！！！
     const struct device *can_dev;
 #if defined(CONFIG_CAN_RX_MANAGER)

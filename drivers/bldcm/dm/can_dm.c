@@ -62,7 +62,7 @@ static void motor_dm_can_rx_handler(const struct can_frame *frame, void *user_da
 
 	k_spinlock_key_t key = k_spin_lock(&data->lock); // 加锁保护 motor_data
 	data->motor_data.heartbeat_status.is_alive = true;
-    if(cfg->control_mode == 0)
+    if(cfg->control_mode == MOTOR_DM_MODE_MULTI_TORQUE)
     {
         LOG_WRN_RATELIMIT_RATE(1000, "[dm_motor_wrn]: boardcast mode is not supported yet, received frame with ID: 0x%X", frame->id);
         k_spin_unlock(&data->lock, key);
@@ -114,9 +114,9 @@ static int motor_dm_can_tx_fillbuffer_handler(struct can_frame *frame, void *use
 	}
 
 	 // 加锁保护 motor_data
-	switch(cfg->control_mode)
+		switch(cfg->control_mode)
 	{
-		case 0:             // 多电机控制模式, 只有多电机控制模式下才需要特殊处理
+		case MOTOR_DM_MODE_MULTI_TORQUE:
 		{
 			k_spinlock_key_t key = k_spin_lock(&data->lock);
 			frame->dlc = 8;
@@ -143,8 +143,8 @@ static int motor_dm_can_tx_fillbuffer_handler(struct can_frame *frame, void *use
 			k_spin_unlock(&data->lock, key);
 			return 0;
 		}
-		case 1:     // MIT
-        case 2:     // pos_vel
+		case MOTOR_DM_MODE_MIT:
+		case MOTOR_DM_MODE_POSITION_SPEED:
 		{	k_spinlock_key_t key = k_spin_lock(&data->lock);
 			frame->dlc = 8;
 			frame->flags = 0;
@@ -152,7 +152,7 @@ static int motor_dm_can_tx_fillbuffer_handler(struct can_frame *frame, void *use
 			k_spin_unlock(&data->lock, key);
 			return 0;
 		}
-        case 3:     // vel, dlc 应为 4
+		case MOTOR_DM_MODE_SPEED:
 		{	k_spinlock_key_t key = k_spin_lock(&data->lock);
 			frame->dlc = 4;
 			frame->flags = 0;
@@ -360,6 +360,100 @@ static const smotor_receive_data_t *motor_dm_can_get_rxdata(const struct device 
     return &data->motor_data.rx_data;
 }
 
+static const motor_config_t *motor_dm_get_config(const struct device *dev)
+{
+	const motor_dm_cfg_t *cfg = (const motor_dm_cfg_t *)dev->config;
+	return cfg != NULL ? &cfg->common : NULL;
+}
+
+static uint32_t motor_dm_get_capabilities(const struct device *dev)
+{
+	const motor_dm_cfg_t *cfg = (const motor_dm_cfg_t *)dev->config;
+	if (cfg == NULL) {
+		return 0U;
+	}
+	switch (cfg->control_mode) {
+	case MOTOR_DM_MODE_MIT:
+		return MOTOR_CAP_TORQUE;
+	case MOTOR_DM_MODE_POSITION_SPEED:
+		return MOTOR_CAP_POSITION;
+	case MOTOR_DM_MODE_SPEED:
+		return MOTOR_CAP_SPEED;
+	default:
+		return 0U;
+	}
+}
+
+static int motor_dm_set_torque(const struct device *dev, float torque_nm)
+{
+	const motor_dm_cfg_t *cfg = (const motor_dm_cfg_t *)dev->config;
+	if (cfg == NULL || !isfinite(torque_nm)) {
+		return -EINVAL;
+	}
+	if (cfg->control_mode != MOTOR_DM_MODE_MIT) {
+		return -ENOTSUP;
+	}
+	const float motor_torque = torque_nm / (float)cfg->common.transmission_ratio;
+	return motor_dm_mit_ctrl(dev, 0.0F, 0.0F, 0.0F, 0.0F,
+						 CLAMP(motor_torque, cfg->param_limit.tq_min, cfg->param_limit.tq_max));
+}
+
+static int motor_dm_set_speed(const struct device *dev, float speed_rpm)
+{
+	const motor_dm_cfg_t *cfg = (const motor_dm_cfg_t *)dev->config;
+	if (cfg == NULL || !isfinite(speed_rpm)) {
+		return -EINVAL;
+	}
+	const float speed_rad_s = speed_rpm * (float)cfg->common.transmission_ratio * 0.10471975512F;
+	if (cfg->control_mode == MOTOR_DM_MODE_SPEED) {
+		return motor_dm_vel_ctrl(dev, CLAMP(speed_rad_s, cfg->param_limit.vel_min, cfg->param_limit.vel_max));
+	}
+	return -ENOTSUP;
+}
+
+static int motor_dm_set_position(const struct device *dev, float position_deg)
+{
+	const motor_dm_cfg_t *cfg = (const motor_dm_cfg_t *)dev->config;
+	if (cfg == NULL || !isfinite(position_deg)) {
+		return -EINVAL;
+	}
+	const float position_rad = position_deg * (float)cfg->common.transmission_ratio * 0.01745329252F;
+	const float position = CLAMP(position_rad, cfg->param_limit.pos_min, cfg->param_limit.pos_max);
+	if (cfg->control_mode == MOTOR_DM_MODE_POSITION_SPEED) {
+		return motor_dm_posvel_ctrl(dev, position, cfg->param_limit.vel_max);
+	}
+	return -ENOTSUP;
+}
+
+static int motor_dm_get_report(const struct device *dev, motor_report_t *report)
+{
+	const motor_dm_cfg_t *cfg = (const motor_dm_cfg_t *)dev->config;
+	motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
+	if (cfg == NULL || data == NULL || report == NULL) {
+		return -EINVAL;
+	}
+	memset(report, 0, sizeof(*report));
+	if (motor_dm_can_get_heartbeat_status(dev) <= 0) {
+		return 0;
+	}
+	k_spinlock_key_t key = k_spin_lock(&data->lock);
+	const smotor_receive_data_t rx_snapshot = data->motor_data.rx_data;
+	k_spin_unlock(&data->lock, key);
+	const smotor_receive_data_t *rx = &rx_snapshot;
+	if (!motor_rx_has(rx, MOTOR_DM)) {
+		return 0;
+	}
+	report->angle_deg = rx->specific_data.dm.pos_real * 57.295779513F /
+					cfg->common.transmission_ratio;
+	report->speed_rpm = rx->specific_data.dm.vel_real * 9.549296586F /
+					cfg->common.transmission_ratio;
+	report->torque_nm = rx->specific_data.dm.iq_real * cfg->common.transmission_ratio;
+	report->temperature_c = rx->specific_data.dm.motor_temp;
+	report->valid_mask = MOTOR_REPORT_VALID_ANGLE | MOTOR_REPORT_VALID_SPEED |
+					 MOTOR_REPORT_VALID_TORQUE | MOTOR_REPORT_VALID_TEMPERATURE;
+	return 0;
+}
+
 const dm_special_api_t motor_dm_can_special_api = {
     .dm_read_reg = motor_dm_read_register,
     .dm_write_reg = motor_dm_write_register,
@@ -381,6 +475,12 @@ const motor_driver_api_t motor_dm_can_api = {
 	.disable = motor_dm_disable,
 	.enable = motor_dm_enable,
 	.stop = NULL,
+	.get_config = motor_dm_get_config,
+	.get_capabilities = motor_dm_get_capabilities,
+	.set_torque = motor_dm_set_torque,
+	.set_speed = motor_dm_set_speed,
+	.set_position = motor_dm_set_position,
+	.get_report = motor_dm_get_report,
     .dm_api = &motor_dm_can_special_api,
 };
 
@@ -449,13 +549,21 @@ int motor_dm_can_init(const struct device *dev)
 
 #define MOTOR_DM_DEFINE(inst)                                                                                                                                                      \
 	static const motor_dm_cfg_t motor_dm_cfg_##inst = {                                      \
+		.common = {                                                                             \
+			.encoder_counts_per_motor_rev = (uint16_t)DT_INST_PROP(inst, motor_encoder),       \
+			.transmission_ratio = (uint8_t)DT_INST_PROP(inst, motor_transmission_ratio),       \
+			.position_min_deg = -(float)(int32_t)DT_INST_PROP(inst, pos_max) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / (float)DT_INST_PROP(inst, motor_transmission_ratio), \
+			.position_max_deg = (float)(int32_t)DT_INST_PROP(inst, pos_max) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / (float)DT_INST_PROP(inst, motor_transmission_ratio), \
+			.speed_min_rpm = -(float)(int32_t)DT_INST_PROP(inst, vel_max) / MOTOR_DM_LIMIT_SCALE * 9.549296586F / (float)DT_INST_PROP(inst, motor_transmission_ratio), \
+			.speed_max_rpm = (float)(int32_t)DT_INST_PROP(inst, vel_max) / MOTOR_DM_LIMIT_SCALE * 9.549296586F / (float)DT_INST_PROP(inst, motor_transmission_ratio), \
+			.torque_min_nm = -(float)(int32_t)DT_INST_PROP(inst, tq_max) / MOTOR_DM_LIMIT_SCALE * (float)DT_INST_PROP(inst, motor_transmission_ratio), \
+			.torque_max_nm = (float)(int32_t)DT_INST_PROP(inst, tq_max) / MOTOR_DM_LIMIT_SCALE * (float)DT_INST_PROP(inst, motor_transmission_ratio), \
+		},                                                                                     \
 		.tx_id = (uint16_t)DT_INST_PROP(inst, tx_id),                                      \
 		.rx_id = (uint16_t)DT_INST_PROP(inst, rx_id),                                      \
 		.motor_label = DT_INST_PROP(inst, label),                                          \
-		.motor_type = (int8_t)MOTOR_DM_TYPE(inst),                                        \
-		.control_mode = (int8_t)MOTOR_DM_CONTROL_MODE(inst),                              \
-		.motor_encoder = (uint16_t)DT_INST_PROP(inst, motor_encoder),                      \
-		.transmission_ratio = (uint8_t)DT_INST_PROP(inst, motor_transmission_ratio),       \
+		.motor_type = (motor_dm_type_t)MOTOR_DM_TYPE(inst),                               \
+		.control_mode = (motor_dm_mode_t)MOTOR_DM_CONTROL_MODE(inst),                    \
 		.can_dev = DEVICE_DT_GET(DT_INST_PHANDLE(inst, can_bus)),                          \
 		.param_limit = {                                                                    \
 			.vel_max = (float)(int32_t)DT_INST_PROP(inst, vel_max) / MOTOR_DM_LIMIT_SCALE, \

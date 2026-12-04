@@ -17,6 +17,21 @@ typedef enum {
     DM_MODE_VEL,          // 速度模式
 } dm_control_mode_t;
 
+typedef enum {
+    MOTOR_DM_TYPE_UNKNOWN,
+    MOTOR_DM_TYPE_DM43,
+    MOTOR_DM_TYPE_DM60,
+    MOTOR_DM_TYPE_DM80,
+    MOTOR_DM_TYPE_DM100,
+} motor_dm_type_t;
+
+typedef enum {
+    MOTOR_DM_MODE_MULTI_TORQUE,
+    MOTOR_DM_MODE_MIT,
+    MOTOR_DM_MODE_POSITION_SPEED,
+    MOTOR_DM_MODE_SPEED,
+} motor_dm_mode_t;
+
 typedef struct motor_dm_config_param {
     float pMax;             // 位置最大值，单位rad
     float vMax;             // 速度最大值，单位rad/s
