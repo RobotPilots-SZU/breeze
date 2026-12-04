@@ -245,7 +245,6 @@ static int motor_dm_can_register_motor(const struct device *dev)
 #endif
 
 	data->registered = true;
-	data->motor_data.tx_data[0] = 0;
 	data->motor_data.interface_ptr = (void *)cfg;
 	data->motor_data.rx_data.valid_mask = 0U;
 	data->motor_data.heartbeat_status.is_alive = false;
@@ -421,8 +420,9 @@ int motor_dm_can_init(const struct device *dev)
 
 	data->registered = false;
 	memset(&data->motor_data, 0, sizeof(data->motor_data));
-	memset(&data->reg_info, 0, sizeof(data->reg_info));
+	(void)motor_dm_mit_ctrl(dev, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f); // ← 这里
 	data->motor_data.interface_ptr = (void *)cfg;
+	memset(&data->reg_info, 0, sizeof(data->reg_info));
 	data->motor_data.rx_data.valid_mask = 0U;
 	data->motor_data.heartbeat_status.is_alive = false;
 	data->motor_data.heartbeat_status.heartbeat_tick = 0;
