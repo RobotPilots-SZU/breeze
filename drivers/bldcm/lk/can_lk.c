@@ -493,12 +493,37 @@ static const smotor_receive_data_t *motor_lk_can_get_rxdata(const struct device 
     return &data->motor_data.rx_data;
 }
 
+/**
+ * @brief 获取单电机模式数据, 同时请求一次多圈角度(0x92)
+ * @note 带副作用: 每次调用都会向电机发一帧 0x92, 应答异步返回, 因此 motorAngle 比本次调用滞后一个周期.
+ *       直接 can_send 而不写 tx_data, 避免顶掉 TX manager 周期性下发的控制命令.
+ */
 static const motor_lk_single_data_t *motor_lk_can_get_single_data(const struct device *dev)
 {
-	motor_lk_data_t *data = dev->data;
-	if (data == NULL) {
+	if (dev == NULL) {
 		LOG_WRN("[lk_motor_err] get_single_data dev NULL");
 		return NULL;
+	}
+
+	motor_lk_data_t *data = dev->data;
+	const motor_lk_cfg_t *cfg = (const motor_lk_cfg_t *)dev->config;
+	if (data == NULL || cfg == NULL) {
+		LOG_WRN("[lk_motor_err] get_single_data data/cfg NULL");
+		return NULL;
+	}
+
+	if (data->registered && (cfg->can_dev != NULL)) {
+		struct can_frame frame = {0};
+		frame.dlc = 8;
+		frame.flags = 0;
+		frame.id = cfg->tx_id;
+		frame.data[0] = READ_MULTI_ENCODER;
+
+		int ret = can_send(cfg->can_dev, &frame, K_NO_WAIT, motor_lk_one_shot_cb, NULL);
+		if (ret < 0) {
+			LOG_WRN_RATELIMIT_RATE(1000,
+					       "[lk_motor_err] request multi encoder failed: %d", ret);
+		}
 	}
 
 	return data->single_data;

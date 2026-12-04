@@ -184,6 +184,9 @@ static inline int motor_lk_readstate1(motor_lk_data_t *data, const struct can_fr
 /**
  * @brief 单电机控制模式读取电机状态2，可以获取电机温度，速度，编码器值
  * 		  解析失败会返回负值，成功会返回0并更新data中的rx_data
+ *        电机的转矩电流值 iq，int16_t 类型，范围-2048~2048，对应 MF 电机实际转矩电流范围
+ *          -16.5A~16.5A，对应 MG 电机实际转矩电流范围-33A~33A。
+ *        电机转速 speed，int16_t 类型，1dps/LSB。
  *
  * @param data
  * @param frame
@@ -436,17 +439,33 @@ static inline int motor_lk_readmultiencoder(motor_lk_data_t *data, const struct 
         return -EINVAL;
     }
 
-    data->single_data->motorAngle =
-        ((int64_t)((uint64_t)frame->data[7] << 56) |
-         (int64_t)((uint64_t)frame->data[6] << 48) |
-         (int64_t)((uint64_t)frame->data[5] << 40) |
-         (int64_t)((uint64_t)frame->data[4] << 32) |
-         (int64_t)((uint64_t)frame->data[3] << 24) |
-         (int64_t)((uint64_t)frame->data[2] << 16) |
-         (int64_t)((uint64_t)frame->data[1] << 8)  |
-         (int64_t)((uint64_t)frame->data[0]));
+    /* 应答帧 data[0] 是命令字 0x92, 角度从 data[1] 开始, 56 位有符号, 单位 0.01°/LSB */
+    uint64_t raw = ((uint64_t)frame->data[1]) |
+                   ((uint64_t)frame->data[2] << 8) |
+                   ((uint64_t)frame->data[3] << 16) |
+                   ((uint64_t)frame->data[4] << 24) |
+                   ((uint64_t)frame->data[5] << 32) |
+                   ((uint64_t)frame->data[6] << 40) |
+                   ((uint64_t)frame->data[7] << 48);
+    if ((raw & ((uint64_t)1 << 55)) != 0U)
+    {
+        raw |= 0xFF00000000000000ULL; /* 56 位符号扩展到 64 位 */
+    }
+    data->single_data->motorAngle = (int64_t)raw;
     return 0;
 
+}
+
+/**
+ * @brief 一次性发送的空回调
+ * @note can_send() 的 callback 传 NULL 会阻塞到该帧发送完成; 传非空回调才是入队后立即返回,
+ *       因此这里给一个空实现, 让 0x92 请求"即发即走", 不阻塞调用它的任务
+ */
+static void motor_lk_one_shot_cb(const struct device *dev, int error, void *user_data)
+{
+    ARG_UNUSED(dev);
+    ARG_UNUSED(error);
+    ARG_UNUSED(user_data);
 }
 
 /**

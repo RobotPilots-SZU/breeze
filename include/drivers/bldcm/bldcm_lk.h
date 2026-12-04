@@ -209,9 +209,12 @@ struct lk_special_api
 /*-----------------------------------------------------------------------lk special API------------------------------------------------*/    
     /**
      * @brief 获取瓴控电机单电机模式下的特有数据
-     * 
-     * @param dev 
-     * @return const motor_lk_single_data_t* 
+     *
+     * @note 带副作用: 每次调用都会向电机发一帧 0x92 请求多圈角度, 应答异步返回,
+     *       所以返回的 motorAngle 比本次调用滞后一个请求周期. 广播模式下返回 NULL.
+     *
+     * @param dev
+     * @return const motor_lk_single_data_t*
      */
     static inline const motor_lk_single_data_t *get_single_data(const struct device *dev)
     {
