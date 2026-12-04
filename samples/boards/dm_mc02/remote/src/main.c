@@ -110,6 +110,9 @@ int main(void) {
       printk("  CH0 (X): %-6d |   CH2 (X): %-6d\n", sensor->info->ch0, sensor->info->ch2);
       printk("  CH1 (Y): %-6d |   CH3 (Y): %-6d\n", sensor->info->ch1, sensor->info->ch3);
       printk("----------------------------------------------\n");
+      /* step[0]: 上拨阈值 -650；step[1]: 下拨阈值 +650；
+       * step[2]: 鼠标上拨阈值 -400；step[3]: 鼠标下拨阈值 +400。
+       * 越过对应阈值并回中时，该 step 在 0/1 间翻转。会保持电平 */
       printk(" [ THUMBWHEEL ]   :  %-6d  (Steps: %d%d%d%d)\n",
              sensor->info->thumbwheel.value,
              sensor->info->thumbwheel.step[0], sensor->info->thumbwheel.step[1],
