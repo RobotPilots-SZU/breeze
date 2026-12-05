@@ -130,6 +130,19 @@ extern "C"
         uint32_t valid_mask;
     } motor_report_t;
 
+    typedef struct motor_status_t
+    {
+        bool online;
+        bool feedback_valid;
+        bool tx_error;
+        bool rx_error;
+        int last_error;
+        int control_error;
+        uint32_t feedback_valid_mask;
+        uint32_t rx_error_count;
+        uint32_t tx_error_count;
+    } motor_status_t;
+
     /**
      * @brief 掩码判断接收数据字段是否有效
      *
@@ -164,7 +177,7 @@ extern "C"
      * @brief get motor receive data pointer
      *
      */
-    typedef const smotor_receive_data_t *(*motor_api_get_rxdata)(const struct device *dev);
+    typedef int (*motor_api_get_rxdata)(const struct device *dev, smotor_receive_data_t *rx);
 
     typedef int (*motor_api_torque_control)(const struct device *dev, int16_t current);
 
@@ -189,7 +202,8 @@ extern "C"
     typedef int (*motor_api_set_torque)(const struct device *dev, float torque_nm);
     typedef int (*motor_api_set_speed)(const struct device *dev, float speed_rpm);
     typedef int (*motor_api_set_position)(const struct device *dev, float position_deg);
-    typedef int (*motor_api_get_report)(const struct device *dev, motor_report_t *report);
+    typedef void (*motor_api_get_report)(const struct device *dev, motor_report_t *report);
+    typedef void (*motor_api_get_status)(const struct device *dev, motor_status_t *status);
 
     typedef struct lk_special_api lk_special_api_t;
     typedef struct dm_special_api dm_special_api_t;
@@ -210,6 +224,7 @@ extern "C"
         motor_api_set_speed set_speed;
         motor_api_set_position set_position;
         motor_api_get_report get_report;
+        motor_api_get_status get_status;
         union{
             const lk_special_api_t *lk_api;
             const dm_special_api_t *dm_api;
@@ -234,13 +249,16 @@ extern "C"
         return api->get_heartbeat_status(dev);
     }
 
-    static inline const smotor_receive_data_t *get_motor_rxdata(const struct device *dev)
+    static inline int get_motor_rxdata(const struct device *dev, smotor_receive_data_t *rx)
     {
+        if (dev == NULL || rx == NULL) {
+            return -EINVAL;
+        }
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
         if(!api || api->get_rxdata == NULL) {
-            return NULL;
+            return -ENOSYS;
         }
-        return api->get_rxdata(dev);
+        return api->get_rxdata(dev, rx);
     }
 
     static inline int motor_torque_control(const struct device *dev, int16_t current)
@@ -342,13 +360,42 @@ extern "C"
         return api->set_position(dev, position_deg);
     }
 
-    static inline int motor_get_report(const struct device *dev, motor_report_t *report)
+    static inline void motor_get_report(const struct device *dev, motor_report_t *report)
     {
+        __ASSERT(dev != NULL && report != NULL, "invalid motor report arguments");
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if(!api || !api->get_report) {
-            return -ENOSYS;
+        if (!api || !api->get_report) {
+            report->valid_mask = 0U;
+            return;
         }
-        return api->get_report(dev, report);
+        api->get_report(dev, report);
+    }
+
+    static inline void motor_get_status(const struct device *dev, motor_status_t *status)
+    {
+        if (dev == NULL || status == NULL) {
+            return;
+        }
+        const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
+        if (!api || api->get_status == NULL) {
+            status->online = false;
+            status->feedback_valid = false;
+            status->tx_error = false;
+            status->rx_error = false;
+            status->last_error = -ENOSYS;
+            status->control_error = -ENOSYS;
+            status->feedback_valid_mask = 0U;
+            status->rx_error_count = 0U;
+            status->tx_error_count = 0U;
+            return;
+        }
+        status->tx_error = false;
+        status->rx_error = false;
+        status->last_error = 0;
+        status->control_error = 0;
+        status->rx_error_count = 0U;
+        status->tx_error_count = 0U;
+        api->get_status(dev, status);
     }
 
 

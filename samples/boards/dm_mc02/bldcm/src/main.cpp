@@ -120,29 +120,30 @@ int main(void)
             angle_rad = 0.0f;
         }
 
-        const smotor_receive_data_t *fl = get_motor_rxdata(motor_fl);
-        const smotor_receive_data_t *fr = get_motor_rxdata(motor_fr);
-        const smotor_receive_data_t *joint1 = get_motor_rxdata(arm_joint1);
-        const smotor_receive_data_t *joint2 = get_motor_rxdata(arm_joint2);
+        smotor_receive_data_t fl{}, fr{}, joint1{}, joint2{};
+        (void)get_motor_rxdata(motor_fl, &fl);
+        (void)get_motor_rxdata(motor_fr, &fr);
+        (void)get_motor_rxdata(arm_joint1, &joint1);
+        (void)get_motor_rxdata(arm_joint2, &joint2);
 
-        if(get_motor_heartbeat_status(motor_fl) && fl != NULL) {
+        if(get_motor_heartbeat_status(motor_fl) && motor_rx_has(&fl, MOTOR_RX_VALID_ENCODER)) {
             LOG_INF("FL raw_angle=%d speed=%d current=%d alive=%d temp=%d",
-                        (int)fl->encoder, (int)fl->speed, (int)fl->iq,
-                        get_motor_heartbeat_status(motor_fl) ? 1 : 0, (int)fl->specific_data.m3508.temp);
+                        (int)fl.encoder, (int)fl.speed, (int)fl.iq,
+                        get_motor_heartbeat_status(motor_fl) ? 1 : 0, (int)fl.specific_data.m3508.temp);
         }
-        if(get_motor_heartbeat_status(motor_fr) && fr != NULL) {
+        if(get_motor_heartbeat_status(motor_fr) && motor_rx_has(&fr, MOTOR_RX_VALID_ENCODER)) {
             LOG_INF("FR raw_angle=%d speed=%d current=%d alive=%d temp=%d",
-                        (int)fr->encoder, (int)fr->speed, (int)fr->iq,
-                        get_motor_heartbeat_status(motor_fr) ? 1 : 0, (int)fr->specific_data.m3508.temp);
+                        (int)fr.encoder, (int)fr.speed, (int)fr.iq,
+                        get_motor_heartbeat_status(motor_fr) ? 1 : 0, (int)fr.specific_data.m3508.temp);
         }
-        if(get_motor_heartbeat_status(arm_joint1) && joint1 != NULL) {
+        if(get_motor_heartbeat_status(arm_joint1) && motor_rx_has(&joint1, MOTOR_DM)) {
             LOG_INF("JOINT_LK raw_angle=%d raw_speed=%d current=%d alive=%d",
-                        joint1->encoder, (int)joint1->speed, (int)joint1->iq,
+                        joint1.encoder, (int)joint1.speed, (int)joint1.iq,
                         get_motor_heartbeat_status(arm_joint1) ? 1 : 0);
         }
-        if(get_motor_heartbeat_status(arm_joint2) && joint2 != NULL) {
+        if(get_motor_heartbeat_status(arm_joint2) && motor_rx_has(&joint2, MOTOR_DM)) {
             LOG_INF("JOINT_DM raw_angle=%d raw_speed=%d angle=%.2f speed=%.2f alive=%d",
-                    (int)joint2->encoder, (int)joint2->speed, (double)joint2->specific_data.dm.pos_real, (double)joint2->specific_data.dm.vel_real, 
+                    (int)joint2.encoder, (int)joint2.speed, (double)joint2.specific_data.dm.pos_real, (double)joint2.specific_data.dm.vel_real,
                     get_motor_heartbeat_status(arm_joint2) ? 1 : 0);
         }
 

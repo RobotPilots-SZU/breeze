@@ -84,6 +84,7 @@ typedef struct motor_dm_data_t
     smotor_data_t motor_data;
     rw_reg_t reg_info;
     uint16_t Tx_feq;                        // 发送频率，单位Hz，0表示仅手动发送
+    uint8_t multi_torque_offset;            // 预计算的多电机扭矩帧偏移
     struct k_spinlock lock;                 // 保护 motor_data 的自旋锁，防止接收更新和心跳检测冲突
     bool registered;
 #if defined(CONFIG_CAN_RX_MANAGER)
@@ -128,29 +129,28 @@ static inline uint16_t float_to_uint(float x, float xmin, float xmax, uint8_t bi
 
 /*---------------------------------------------------dm_receive_protocol----------------------------------------------------- */
 
-static inline int motor_dm_rev_data(struct device *dev, const struct can_frame *frame)
+static inline int motor_dm_rev_data(const motor_dm_cfg_t *cfg, smotor_receive_data_t *rx,
+                                    const struct can_frame *frame)
 {
-    motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
-    motor_dm_cfg_t *cfg = (motor_dm_cfg_t *)dev->config;
-    if(data == NULL || frame == NULL || cfg == NULL) {
+    if(rx == NULL || frame == NULL || cfg == NULL) {
         LOG_ERR("[dm_motor_err] Invalid arguments to motor_dm_revdata");
         return -EINVAL;
     }
 
-    data->motor_data.rx_data.specific_data.dm.errState = (uint8_t)(frame->data[0] >> 4);
-    data->motor_data.rx_data.encoder = (uint16_t)((frame->data[1] << 8) | frame->data[2]);
-    data->motor_data.rx_data.speed = (int16_t)(frame->data[3] << 4 | frame->data[4] >> 4);
-    data->motor_data.rx_data.iq = (int16_t)(((frame->data[4] & 0x0F) << 8) | frame->data[5]);
-    data->motor_data.rx_data.valid_mask = (uint32_t)(MOTOR_RX_VALID_IQ |
+    rx->specific_data.dm.errState = (uint8_t)(frame->data[0] >> 4);
+    rx->encoder = (uint16_t)((frame->data[1] << 8) | frame->data[2]);
+    rx->speed = (int16_t)(frame->data[3] << 4 | frame->data[4] >> 4);
+    rx->iq = (int16_t)(((frame->data[4] & 0x0F) << 8) | frame->data[5]);
+    rx->valid_mask = (uint32_t)(MOTOR_RX_VALID_IQ |
                                                      MOTOR_RX_VALID_SPEED |
                                                      MOTOR_RX_VALID_ENCODER |
                                                      MOTOR_DM);
-    data->motor_data.rx_data.specific_data.dm.vel_real =
-        uint_to_float(data->motor_data.rx_data.speed, cfg->param_limit.vel_min, cfg->param_limit.vel_max, 12);
-    data->motor_data.rx_data.specific_data.dm.pos_real =
-        uint_to_float(data->motor_data.rx_data.encoder, cfg->param_limit.pos_min, cfg->param_limit.pos_max, 16);
-    data->motor_data.rx_data.specific_data.dm.iq_real =
-        uint_to_float(data->motor_data.rx_data.iq, cfg->param_limit.tq_min, cfg->param_limit.tq_max, 12);
+    rx->specific_data.dm.vel_real =
+        uint_to_float(rx->speed, cfg->param_limit.vel_min, cfg->param_limit.vel_max, 12);
+    rx->specific_data.dm.pos_real =
+        uint_to_float(rx->encoder, cfg->param_limit.pos_min, cfg->param_limit.pos_max, 16);
+    rx->specific_data.dm.iq_real =
+        uint_to_float(rx->iq, cfg->param_limit.tq_min, cfg->param_limit.tq_max, 12);
     return 0;
 }
 

@@ -49,30 +49,32 @@ static void motor_dm_can_rx_handler(const struct can_frame *frame, void *user_da
 
     motor_dm_data_t *data = (motor_dm_data_t *)motor_dev->data; // 获取 motor 数据结构体指针
 	const motor_dm_cfg_t *cfg = (const motor_dm_cfg_t *)motor_dev->config; // 获取 motor 配置结构体指针
-    int ret;
-	if (cfg == NULL || data == NULL) {
-		LOG_ERR("[dm_motor_err] data and cfg struct is NULL");
-		return;
-	}
-
 	if ((frame->flags & CAN_FRAME_RTR) != 0U) {
 		LOG_ERR("[dm_motor_err] RTR frame received");
 		return;
 	}
 
-	k_spinlock_key_t key = k_spin_lock(&data->lock); // 加锁保护 motor_data
-	data->motor_data.heartbeat_status.is_alive = true;
+    if (frame->dlc < 8U) {
+        LOG_ERR("[dm_motor_err] short RX frame: dlc=%u", frame->dlc);
+        return;
+    }
+    int ret = 0;
+    bool store_response = false;
     if(cfg->control_mode == MOTOR_DM_MODE_MULTI_TORQUE)
     {
         LOG_WRN_RATELIMIT_RATE(1000, "[dm_motor_wrn]: boardcast mode is not supported yet, received frame with ID: 0x%X", frame->id);
-        k_spin_unlock(&data->lock, key);
         return;
     }
     else if((frame->data[0] & 0x0F) == cfg->tx_id)
     {
-        ret = motor_dm_rev_data(motor_dev, frame); // 达妙电机非多电机模式的反馈报文是一样的
-        if (ret != 0) {
-            LOG_ERR("[dm_motor_err] Failed to process received data: %d", ret);
+        smotor_receive_data_t rx = {0};
+        ret = motor_dm_rev_data(cfg, &rx, frame);
+        if (ret == 0) {
+            k_spinlock_key_t key = k_spin_lock(&data->lock);
+            data->motor_data.rx_data = rx;
+            data->motor_data.heartbeat_status.is_alive = true;
+            data->motor_data.heartbeat_status.heartbeat_tick = (uint64_t)k_uptime_get();
+            k_spin_unlock(&data->lock, key);
         }
     }
     else
@@ -80,20 +82,31 @@ static void motor_dm_can_rx_handler(const struct can_frame *frame, void *user_da
         switch(frame->data[2])
         {
             case DM_CMD_R_REG:
-                motor_dm_readreg_back(&data->reg_info,frame);
+            {
+                rw_reg_t reg_snapshot;
+                if (motor_dm_readreg_back(&reg_snapshot, frame)) {
+                    k_spinlock_key_t key = k_spin_lock(&data->lock);
+                    data->reg_info = reg_snapshot;
+                    k_spin_unlock(&data->lock, key);
+                }
                 break;
+            }
             case DM_CMD_W_REG:  // 不需要处理
                 break;
             case DM_CMD_STORE:
-                motor_dm_storereg_back(frame);      // 当前只有日志说明是否存储成功
+				store_response = true;
 				break;
             default:
                 LOG_ERR("[dm_motor_err] Received frame with unrecognized command: 0x%02X", frame->data[2]);
                 break;
         }
     }
-    data->motor_data.heartbeat_status.heartbeat_tick = (uint64_t)k_uptime_get();
-	k_spin_unlock(&data->lock, key);
+    if (store_response) {
+        motor_dm_storereg_back(frame);
+    }
+    if (ret != 0) {
+        LOG_ERR("[dm_motor_err] Failed to process received data: %d", ret);
+    }
 }
 #endif
 
@@ -108,10 +121,6 @@ static int motor_dm_can_tx_fillbuffer_handler(struct can_frame *frame, void *use
 
     motor_dm_data_t *data = (motor_dm_data_t *)motor_dev->data; // 获取 motor 数据结构体指针
 	const motor_dm_cfg_t *cfg = (const motor_dm_cfg_t *)motor_dev->config; // 获取 motor 配置结构体指针
-	if (cfg == NULL || data == NULL || frame == NULL) {
-		LOG_ERR("[dm_motor_err] data and cfg struct is NULL");
-		return -EINVAL;
-	}
 
 	 // 加锁保护 motor_data
 		switch(cfg->control_mode)
@@ -121,25 +130,7 @@ static int motor_dm_can_tx_fillbuffer_handler(struct can_frame *frame, void *use
 			k_spinlock_key_t key = k_spin_lock(&data->lock);
 			frame->dlc = 8;
 			frame->flags = 0;
-			int diff = cfg->rx_id & 0x0F;
-			if (diff <= 0 || diff > 8) {
-				LOG_ERR("[dm_motor_err] tx handle invalid id difference: tx_id=%d, rx_id=%d", cfg->tx_id, cfg->rx_id);
-				k_spin_unlock(&data->lock, key);
-				return -EINVAL;
-			}
-			int off = (diff > 4) ? (diff - 4) : diff;
-			if (off <= 0 || off > 4) {
-				LOG_ERR("[dm_motor_err] tx handle computed off out of range: %d", off);
-				k_spin_unlock(&data->lock, key);
-				return -EINVAL;
-			}
-			int idx = 2 * (off - 1);
-			if ((idx + 2) > 8) {
-				LOG_ERR("[dm_motor_err] tx handle target index overflow: idx=%d", idx);
-				k_spin_unlock(&data->lock, key);
-				return -EFAULT;
-			}
-			memcpy(&frame->data[idx], &data->motor_data.tx_data[0], 2);
+			memcpy(&frame->data[data->multi_torque_offset], &data->motor_data.tx_data[0], 2);
 			k_spin_unlock(&data->lock, key);
 			return 0;
 		}
@@ -177,6 +168,9 @@ static int motor_dm_can_tx_fillbuffer_handler(struct can_frame *frame, void *use
  */
 static int motor_dm_can_register_motor(const struct device *dev)
 {
+	if (dev == NULL) {
+		return -EINVAL;
+	}
 	const motor_dm_cfg_t *cfg = dev->config;
 	motor_dm_data_t *data = dev->data;
 
@@ -246,7 +240,6 @@ static int motor_dm_can_register_motor(const struct device *dev)
 
 	data->registered = true;
 	data->motor_data.tx_data[0] = 0;
-	data->motor_data.interface_ptr = (void *)cfg;
 	data->motor_data.rx_data.valid_mask = 0U;
 	data->motor_data.heartbeat_status.is_alive = false;
 	data->motor_data.heartbeat_status.heartbeat_tick = 0;
@@ -266,7 +259,7 @@ int motor_dm_update_heartbeat_status(const struct device *dev)
 		return -EINVAL;
 	}
 	uint64_t elapsed = 0;
-	const motor_dm_cfg_t *cfg = (const motor_dm_cfg_t *)data->motor_data.interface_ptr;
+	const motor_dm_cfg_t *cfg = (const motor_dm_cfg_t *)dev->config;
 
 	k_spinlock_key_t key = k_spin_lock(&data->lock);
 	uint64_t last_tick = data->motor_data.heartbeat_status.heartbeat_tick;
@@ -328,10 +321,7 @@ static int motor_dm_can_get_heartbeat_status(const struct device *dev)
         return ret;
     }
 
-	motor_dm_data_t *data = dev->data;
-    if (data == NULL) {
-        return -EINVAL;
-    }
+    motor_dm_data_t *data = dev->data;
 
     k_spinlock_key_t key = k_spin_lock(&data->lock);
     bool alive = data->motor_data.heartbeat_status.is_alive;
@@ -349,15 +339,19 @@ static int motor_dm_can_get_heartbeat_status(const struct device *dev)
  * @param dev
  * @return const smotor_receive_data_t*
  */
-static const smotor_receive_data_t *motor_dm_can_get_rxdata(const struct device *dev)
+static int motor_dm_can_get_rxdata(const struct device *dev, smotor_receive_data_t *rx)
 {
+    if (dev == NULL || rx == NULL) {
+        return -EINVAL;
+    }
     motor_dm_data_t *data = dev->data;
     if (data == NULL) {
-        LOG_WRN("[dm_motor_err] get_rxdata dev NULL");
-        return NULL;
+        return -EINVAL;
     }
-
-    return &data->motor_data.rx_data;
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
+    *rx = data->motor_data.rx_data;
+    k_spin_unlock(&data->lock, key);
+    return 0;
 }
 
 static const motor_config_t *motor_dm_get_config(const struct device *dev)
@@ -425,23 +419,24 @@ static int motor_dm_set_position(const struct device *dev, float position_deg)
 	return -ENOTSUP;
 }
 
-static int motor_dm_get_report(const struct device *dev, motor_report_t *report)
+static void motor_dm_get_report(const struct device *dev, motor_report_t *report)
 {
 	const motor_dm_cfg_t *cfg = (const motor_dm_cfg_t *)dev->config;
 	motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
 	if (cfg == NULL || data == NULL || report == NULL) {
-		return -EINVAL;
+		__ASSERT(false, "invalid DM report arguments");
+		return;
 	}
 	memset(report, 0, sizeof(*report));
 	if (motor_dm_can_get_heartbeat_status(dev) <= 0) {
-		return 0;
+		return;
 	}
 	k_spinlock_key_t key = k_spin_lock(&data->lock);
 	const smotor_receive_data_t rx_snapshot = data->motor_data.rx_data;
 	k_spin_unlock(&data->lock, key);
 	const smotor_receive_data_t *rx = &rx_snapshot;
 	if (!motor_rx_has(rx, MOTOR_DM)) {
-		return 0;
+		return;
 	}
 	report->angle_deg = rx->specific_data.dm.pos_real * 57.295779513F /
 					cfg->common.transmission_ratio;
@@ -451,7 +446,11 @@ static int motor_dm_get_report(const struct device *dev, motor_report_t *report)
 	report->temperature_c = rx->specific_data.dm.motor_temp;
 	report->valid_mask = MOTOR_REPORT_VALID_ANGLE | MOTOR_REPORT_VALID_SPEED |
 					 MOTOR_REPORT_VALID_TORQUE | MOTOR_REPORT_VALID_TEMPERATURE;
-	return 0;
+}
+
+static void motor_dm_get_status(const struct device *dev, motor_status_t *status)
+{
+	status->online = motor_dm_can_get_heartbeat_status(dev) > 0;
 }
 
 const dm_special_api_t motor_dm_can_special_api = {
@@ -481,6 +480,7 @@ const motor_driver_api_t motor_dm_can_api = {
 	.set_speed = motor_dm_set_speed,
 	.set_position = motor_dm_set_position,
 	.get_report = motor_dm_get_report,
+	.get_status = motor_dm_get_status,
     .dm_api = &motor_dm_can_special_api,
 };
 
@@ -495,6 +495,9 @@ int motor_dm_can_init(const struct device *dev)
 {
 	const motor_dm_cfg_t *cfg = dev->config;
 	motor_dm_data_t *data = dev->data;
+	if (cfg == NULL || data == NULL) {
+		return -EINVAL;
+	}
 
 	if (!device_is_ready(cfg->can_dev)) {
 		return -ENODEV;
@@ -508,21 +511,27 @@ int motor_dm_can_init(const struct device *dev)
 
 #if defined(CONFIG_CAN_RX_MANAGER)
 	if ((cfg->rx_mgr == NULL) || !device_is_ready(cfg->rx_mgr)) {
-		__ASSERT(false, "[dm_motor_err] RX manager not ready for device %s", dev->name);
 		return -ENODEV;
 	}
 #endif
 #if defined(CONFIG_CAN_TX_MANAGER)
 	if ((cfg->tx_mgr == NULL) || !device_is_ready(cfg->tx_mgr)) {
-		__ASSERT(false, "[dm_motor_err] TX manager not ready for device %s", dev->name);
 		return -ENODEV;
 	}
 #endif
 
 	data->registered = false;
+	if (cfg->control_mode == MOTOR_DM_MODE_MULTI_TORQUE) {
+		const uint16_t diff = cfg->rx_id & 0x0FU;
+		if (diff == 0U || diff > 8U) {
+			LOG_ERR("[dm_motor_err] invalid multi-torque rx_id: 0x%03x", cfg->rx_id);
+			return -EINVAL;
+		}
+		const uint16_t off = (diff > 4U) ? (diff - 4U) : diff;
+		data->multi_torque_offset = (uint8_t)(2U * (off - 1U));
+	}
 	memset(&data->motor_data, 0, sizeof(data->motor_data));
 	memset(&data->reg_info, 0, sizeof(data->reg_info));
-	data->motor_data.interface_ptr = (void *)cfg;
 	data->motor_data.rx_data.valid_mask = 0U;
 	data->motor_data.heartbeat_status.is_alive = false;
 	data->motor_data.heartbeat_status.heartbeat_tick = 0;

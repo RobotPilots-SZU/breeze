@@ -508,15 +508,19 @@ static int motor_lk_can_get_heartbeat_status(const struct device *dev)
  * @param dev
  * @return const smotor_receive_data_t*
  */
-static const smotor_receive_data_t *motor_lk_can_get_rxdata(const struct device *dev)
+static int motor_lk_can_get_rxdata(const struct device *dev, smotor_receive_data_t *rx)
 {
+    if (dev == NULL || rx == NULL) {
+        return -EINVAL;
+    }
     motor_lk_data_t *data = dev->data;
     if (data == NULL) {
-        LOG_WRN("[lk_motor_err] get_rxdata dev NULL");
-        return NULL;
+        return -EINVAL;
     }
-
-    return &data->motor_data.rx_data;
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
+    *rx = data->motor_data.rx_data;
+    k_spin_unlock(&data->lock, key);
+    return 0;
 }
 
 static const motor_config_t *motor_lk_get_config(const struct device *dev)
@@ -565,16 +569,17 @@ static int motor_lk_set_position(const struct device *dev, float position_deg)
 	return single_mulposctrl1(dev, position_deg * 100.0F);
 }
 
-static int motor_lk_get_report(const struct device *dev, motor_report_t *report)
+static void motor_lk_get_report(const struct device *dev, motor_report_t *report)
 {
 	const motor_lk_cfg_t *cfg = (const motor_lk_cfg_t *)dev->config;
 	motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
 	if (cfg == NULL || data == NULL || report == NULL) {
-		return -EINVAL;
+		__ASSERT(false, "invalid LK report arguments");
+		return;
 	}
 	memset(report, 0, sizeof(*report));
 	if (motor_lk_can_get_heartbeat_status(dev) <= 0) {
-		return 0;
+		return;
 	}
 	k_spinlock_key_t key = k_spin_lock(&data->lock);
 	const smotor_receive_data_t rx_snapshot = data->motor_data.rx_data;
@@ -592,7 +597,11 @@ static int motor_lk_get_report(const struct device *dev, motor_report_t *report)
 		report->temperature_c = rx->specific_data.lk.temp;
 		report->valid_mask |= MOTOR_REPORT_VALID_TEMPERATURE;
 	}
-	return 0;
+}
+
+static void motor_lk_get_status(const struct device *dev, motor_status_t *status)
+{
+	status->online = motor_lk_can_get_heartbeat_status(dev) > 0;
 }
 
 static const motor_lk_single_data_t *motor_lk_can_get_single_data(const struct device *dev)
@@ -647,6 +656,7 @@ const motor_driver_api_t motor_lk_can_api = {
 	.set_speed = motor_lk_set_speed,
 	.set_position = motor_lk_set_position,
 	.get_report = motor_lk_get_report,
+	.get_status = motor_lk_get_status,
 	.lk_api = &motor_lk_can_special_api,
 };
 
