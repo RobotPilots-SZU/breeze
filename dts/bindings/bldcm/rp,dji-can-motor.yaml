@@ -61,25 +61,25 @@ properties:
     required: true
     enum:
       - "unknown"
-      - "M3508"
-      - "M2006"
-      - "M6020"
+      - "m3508"
+      - "m2006"
+      - "m6020"
     description: |
       Type of DJI motor.
 
-  motor-encoder:
+  encoder-cpr:
     type: int
     required: true
     description: |
       Number of encoder counts per revolution for the motor.
 
-  motor-transmission-ratio:
+  gear-ratio:
     type: int
     required: true
     description: |
-      Gearbox transmission ratio (output shaft speed / motor speed).ex: 1:19 -> 19
+      Motor speed divided by output shaft speed; for a 19:1 reduction use 19.
 
-  Tx-feq:
+  tx-freq:
     type: int
     required: true
     description: |

@@ -19,12 +19,12 @@
 int motor_lk_update_heartbeat_status(const struct device *dev);
 int motor_lk_can_heartbeat_probe(const struct device *dev);
 
-static void motor_lk_update_angle(const motor_lk_cfg_t *cfg, motor_lk_data_t *data)
+static void motor_lk_update_angle(const motor_lk_config_t *config, motor_lk_data_t *data)
 {
-	const smotor_receive_data_t *rx = &data->motor_data.rx_data;
-	const uint16_t bound = cfg->common.encoder_counts_per_motor_rev;
+	const motor_rx_data_t *rx = &data->motor_data.rx_data;
+	const uint16_t bound = config->common.encoder_cpr;
 	if (!motor_rx_has(rx, MOTOR_RX_VALID_ENCODER) || bound == 0U ||
-	    cfg->common.transmission_ratio == 0U) {
+	    config->common.gear_ratio == 0U) {
 		return;
 	}
 	const uint16_t encoder = (uint16_t)rx->encoder;
@@ -39,8 +39,8 @@ static void motor_lk_update_angle(const motor_lk_cfg_t *cfg, motor_lk_data_t *da
 	} else if (delta < -(int32_t)bound / 2) {
 		delta += bound;
 	}
-	data->accumulated_angle_deg += (float)delta * 360.0F /
-						       ((float)bound * cfg->common.transmission_ratio);
+	data->accumulated_angle += (float)delta * 360.0F /
+						       ((float)bound * config->common.gear_ratio);
 	data->last_encoder = encoder;
 }
 
@@ -76,10 +76,10 @@ static void motor_lk_can_rx_handler(const struct can_frame *frame, void *user_da
 		return;
 	}
 	motor_lk_data_t *data = (motor_lk_data_t *)motor_dev->data; // 获取 motor 数据结构体指针
-	const motor_lk_cfg_t *cfg =
-		(const motor_lk_cfg_t *)motor_dev->config; // 获取 motor 配置结构体指针
-	if (cfg == NULL || data == NULL) {
-		LOG_ERR("[lk_motor_err] data and cfg struct is NULL");
+	const motor_lk_config_t *config =
+		(const motor_lk_config_t *)motor_dev->config; // 获取 motor 配置结构体指针
+	if (config == NULL || data == NULL) {
+		LOG_ERR("[lk_motor_err] data and config struct is NULL");
 		return;
 	}
 
@@ -91,7 +91,7 @@ static void motor_lk_can_rx_handler(const struct can_frame *frame, void *user_da
 	k_spinlock_key_t key = k_spin_lock(&data->lock); // 加锁保护 motor_data
 	data->motor_data.heartbeat_status.is_alive = true;
 	/* 解析 CAN 帧数据 */
-	if (cfg->control_mode == MOTOR_LK_MODE_MULTI_TORQUE) // 处于多电机控制模式
+	if (config->control_mode == MOTOR_LK_MODE_MULTI_TORQUE) // 处于多电机控制模式
 	{
 		int ret = motor_lk_multicontrol_iq(data, frame);
 		if (ret != 0) {
@@ -103,7 +103,7 @@ static void motor_lk_can_rx_handler(const struct can_frame *frame, void *user_da
 		switch (cmd_id) {
 		case READ_MOTOR_STATE1:
 		case CLEAR_MOTOR_ERROR: {
-			int ret = motor_lk_readstate1(data, frame);
+			int ret = motor_lk_read_state_1(data, frame);
 			if (ret != 0) {
 				LOG_WRN("[lk_motor_err] Failed to handle readstate1 frame");
 			}
@@ -119,63 +119,63 @@ static void motor_lk_can_rx_handler(const struct can_frame *frame, void *user_da
 		case SINGLE_POSITION_CONTROL2:
 		case INCRE_POSITION_CONTROL1:
 		case INCRE_POSITION_CONTROL2: {
-			int ret = motor_lk_readstate2(data, frame, cfg);
+			int ret = motor_lk_read_state_2(data, frame, config);
 			if (ret != 0) {
 				LOG_WRN("[lk_motor_err] Failed to handle readstate2 frame");
 			}
 			break;
 		}
 		case READ_MOTOR_STATE3: {
-			int ret = motor_lk_readstate3(data, frame, cfg);
+			int ret = motor_lk_read_state_3(data, frame, config);
 			if (ret != 0) {
 				LOG_WRN("[lk_motor_err] Failed to handle readstate3 frame");
 			}
 			break;
 		}
 		case READ_BRAKE_STATE: {
-			int ret = motor_lk_readbreak(data, frame);
+			int ret = motor_lk_read_brake_state(data, frame);
 			if (ret != 0) {
 				LOG_WRN("[lk_motor_err] Failed to handle readbrakestate frame");
 			}
 			break;
 		}
 		case READ_CONTROL_PARAM: {
-			int ret = motor_lk_readparam(data, frame, cfg);
+			int ret = motor_lk_read_control_parameter(data, frame, config);
 			if (ret != 0) {
 				LOG_WRN("[lk_motor_err] Failed to handle readcontrolparams frame");
 			}
 			break;
 		}
 		case READ_ENCODER: {
-			int ret = motor_lk_readencoder(data, frame, cfg);
+			int ret = motor_lk_read_encoder(data, frame, config);
 			if (ret != 0) {
 				LOG_WRN("[lk_motor_err] Failed to handle readencoder frame");
 			}
 			break;
 		}
 		case READ_MULTI_ENCODER: {
-			int ret = motor_lk_readmultiencoder(data, frame, cfg);
+			int ret = motor_lk_read_multi_turn_encoder(data, frame, config);
 			if (ret != 0) {
 				LOG_WRN("[lk_motor_err] Failed to handle readmultiencoder frame");
 			}
 			break;
 		}
 		case READ_SINGLE_ENCODER: {
-			int ret = motor_lk_readsingleencoder(data, frame, cfg);
+			int ret = motor_lk_read_single_turn_encoder(data, frame, config);
 			if (ret != 0) {
 				LOG_WRN("[lk_motor_err] Failed to handle readsingleencoder frame");
 			}
 			break;
 		}
 		case SET_ENCODER_ZERO: {
-			int ret = motor_lk_setencoderzero(data, frame);
+			int ret = motor_lk_set_encoder_zero(data, frame);
 			if (ret != 0) {
 				LOG_WRN("[lk_motor_err] Failed to handle setencoderzero frame");
 			}
 			break;
 		}
 		case SET_ENCODER_SELF: {
-			int ret = motor_lk_setencoderself(data, frame);
+			int ret = motor_lk_set_encoder_position(data, frame);
 			if (ret != 0) {
 				LOG_WRN("[lk_motor_err] Failed to handle setencoderself frame");
 			}
@@ -183,8 +183,8 @@ static void motor_lk_can_rx_handler(const struct can_frame *frame, void *user_da
 		}
 		}
 	}
-	motor_lk_update_angle(cfg, data);
-	data->motor_data.heartbeat_status.heartbeat_tick = (uint64_t)k_uptime_get();
+	motor_lk_update_angle(config, data);
+	data->motor_data.heartbeat_status.heartbeat_timestamp = (uint64_t)k_uptime_get();
 	k_spin_unlock(&data->lock, key);
 }
 #endif
@@ -199,23 +199,23 @@ static int motor_lk_can_tx_fillbuffer_handler(struct can_frame *frame, void *use
 	}
 
 	motor_lk_data_t *data = (motor_lk_data_t *)motor_dev->data; // 获取 motor 数据结构体指针
-	const motor_lk_cfg_t *cfg = (const motor_lk_cfg_t *)motor_dev->config; // 获取 motor 配置结构体指针
-	if (cfg == NULL || data == NULL || frame == NULL) {
-		LOG_ERR("[lk_motor_err] data and cfg struct is NULL");
+	const motor_lk_config_t *config = (const motor_lk_config_t *)motor_dev->config; // 获取 motor 配置结构体指针
+	if (config == NULL || data == NULL || frame == NULL) {
+		LOG_ERR("[lk_motor_err] data and config struct is NULL");
 		return -EINVAL;
 	}
 
 	 // 加锁保护 motor_data
-	switch(cfg->control_mode)
+	switch(config->control_mode)
 	{
 		case MOTOR_LK_MODE_MULTI_TORQUE:
 		{
 			k_spinlock_key_t key = k_spin_lock(&data->lock);
 			frame->dlc = 8;
 			frame->flags = 0;
-			int diff = cfg->rx_id & 0x0F;
+			int diff = config->rx_id & 0x0F;
 			if (diff <= 0 || diff > 8) {
-				LOG_ERR("[dji_motor_err] tx handle invalid id difference: tx_id=%d, rx_id=%d", cfg->tx_id, cfg->rx_id);
+				LOG_ERR("[dji_motor_err] tx handle invalid id difference: tx_id=%d, rx_id=%d", config->tx_id, config->rx_id);
 				k_spin_unlock(&data->lock, key);
 				return -EINVAL;
 			}
@@ -242,7 +242,7 @@ static int motor_lk_can_tx_fillbuffer_handler(struct can_frame *frame, void *use
 			return 0;
 		}
 		default:
-		{	LOG_ERR("[lk_motor_err] tx handle invalid control mode: %d", cfg->control_mode);
+		{	LOG_ERR("[lk_motor_err] tx handle invalid control mode: %d", config->control_mode);
 			return -EINVAL;
 		}
 	}
@@ -257,15 +257,15 @@ static int motor_lk_can_tx_fillbuffer_handler(struct can_frame *frame, void *use
  */
 static int motor_lk_can_register_motor(const struct device *dev)
 {
-	const motor_lk_cfg_t *cfg = dev->config;
+	const motor_lk_config_t *config = dev->config;
 	motor_lk_data_t *data = dev->data;
 
-	if ((cfg == NULL) || (data == NULL)) {
+	if ((config == NULL) || (data == NULL)) {
 		LOG_ERR("[lk_motor_err] register Invalid arguments");
 		return -EINVAL;
 	}
 
-	if (!device_is_ready(cfg->can_dev)) {
+	if (!device_is_ready(config->can_dev)) {
 		LOG_ERR("[lk_motor_err] CAN device not ready");
 		return -ENODEV;
 	}
@@ -275,13 +275,13 @@ static int motor_lk_can_register_motor(const struct device *dev)
 		return -EALREADY;
 	}
 #if defined(CONFIG_CAN_RX_MANAGER)
-	if ((cfg->rx_mgr == NULL) || !device_is_ready(cfg->rx_mgr)) {
+	if ((config->rx_mgr == NULL) || !device_is_ready(config->rx_mgr)) {
 		LOG_ERR("[lk_motor_err] RX manager not ready");
 		return -ENODEV;
 	}
 #endif
 #if defined(CONFIG_CAN_TX_MANAGER)
-	if ((cfg->tx_mgr == NULL) || !device_is_ready(cfg->tx_mgr)) {
+	if ((config->tx_mgr == NULL) || !device_is_ready(config->tx_mgr)) {
 		LOG_ERR("[lk_motor_err] TX manager not ready");
 		return -ENODEV;
 	}
@@ -289,47 +289,47 @@ static int motor_lk_can_register_motor(const struct device *dev)
 
 	// can 过滤器
 	struct can_filter filter = {
-		.id = cfg->rx_id & CAN_STD_ID_MASK,
+		.id = config->rx_id & CAN_STD_ID_MASK,
 		.mask = CAN_STD_ID_MASK,
 		.flags = 0,
 	};
 	int rx_ret = -1;
 
 #if defined(CONFIG_CAN_RX_MANAGER) // 将电机接收交给 CAN RX 管理器处理
-	rx_ret = can_rx_manager_register(cfg->rx_mgr, &filter, motor_lk_can_rx_handler,
+	rx_ret = can_rx_manager_register(config->rx_mgr, &filter, motor_lk_can_rx_handler,
 					 (void *)dev);
 	if (rx_ret < 0) {
 		LOG_ERR("[lk_motor_err] Failed to register motor on RxManager: %d", rx_ret);
 		return rx_ret;
 	} else {
 		LOG_INF("Motor (%s) registered on RxManager, CAN RX ID: 0x%03X  slotID: %d",
-			cfg->motor_label, cfg->rx_id, rx_ret);
+			config->motor_label, config->rx_id, rx_ret);
 	}
 	data->rxmanager_slot_id = rx_ret;
 #endif
 
 #if defined(CONFIG_CAN_TX_MANAGER)
 	int tx_ret = -1;
-	tx_ret = can_tx_manager_register(cfg->tx_mgr, cfg->tx_id, cfg->rx_id, 8, 0, data->Tx_feq,
+	tx_ret = can_tx_manager_register(config->tx_mgr, config->tx_id, config->rx_id, 8, 0, data->tx_freq,
 					 motor_lk_can_tx_fillbuffer_handler, (void *)dev);
 	if (tx_ret < 0) {
 		LOG_ERR("[lk_motor_err] Failed to register CAN TX filter: %d", tx_ret);
 		return tx_ret;
 	} else {
 		LOG_INF("Motor (%s) registered on TxManager, CAN TX ID: 0x%03X",
-			cfg->motor_label, cfg->tx_id);
+			config->motor_label, config->tx_id);
 	}
 #else
-	LOG_INF("Motor (%s) did not register on TxManager, CAN TX ID: 0x%03X", cfg->motor_label,
-		cfg->tx_id);
+	LOG_INF("Motor (%s) did not register on TxManager, CAN TX ID: 0x%03X", config->motor_label,
+		config->tx_id);
 #endif
 
 	data->registered = true;
 	data->motor_data.tx_data[0] = 0;
-	data->motor_data.interface_ptr = (void *)cfg;
+	data->motor_data.interface_ptr = (void *)config;
 	data->motor_data.rx_data.valid_mask = 0U;
 	data->motor_data.heartbeat_status.is_alive = false;
-	data->motor_data.heartbeat_status.heartbeat_tick = 0;
+	data->motor_data.heartbeat_status.heartbeat_timestamp = 0;
 	return 0;
 }
 
@@ -352,24 +352,24 @@ int motor_lk_can_heartbeat_probe(const struct device *dev)
 		return -EINVAL;
 	}
 
-	const motor_lk_cfg_t *cfg = (const motor_lk_cfg_t *)data->motor_data.interface_ptr;
-	if (cfg == NULL) {
-		LOG_ERR("[lk_motor_err] heartbeat probe cfg NULL");
+	const motor_lk_config_t *config = (const motor_lk_config_t *)data->motor_data.interface_ptr;
+	if (config == NULL) {
+		LOG_ERR("[lk_motor_err] heartbeat probe config NULL");
 		return -EINVAL;
 	}
 
 	// uint64_t now_probe_tick = (uint64_t)k_uptime_get();
 
 	// 当处于单电机的控制模式下，发送读取电机状态1
-	if(cfg->control_mode != MOTOR_LK_MODE_MULTI_TORQUE)
+	if(config->control_mode != MOTOR_LK_MODE_MULTI_TORQUE)
 	{
 		struct can_frame hb_frame = {
 			.dlc = 8,
 			.flags = 0,
-			.id = cfg->tx_id,
+			.id = config->tx_id,
 		};
 		hb_frame.data[0] = 0x9c;
-		int ret = can_send(cfg->can_dev, &hb_frame, K_MSEC(20), NULL, NULL);
+		int ret = can_send(config->can_dev, &hb_frame, K_MSEC(20), NULL, NULL);
 		if (ret != 0) {
 			LOG_ERR("[lk_motor_err] heartbeat probe send failed");
 		}
@@ -403,10 +403,10 @@ int motor_lk_update_heartbeat_status(const struct device *dev)
 		return -EINVAL;
 	}
 	uint64_t elapsed = 0;
-	const motor_lk_cfg_t *cfg = (const motor_lk_cfg_t *)data->motor_data.interface_ptr;
+	const motor_lk_config_t *config = (const motor_lk_config_t *)data->motor_data.interface_ptr;
 
 	k_spinlock_key_t key = k_spin_lock(&data->lock);
-	uint64_t last_tick = data->motor_data.heartbeat_status.heartbeat_tick;
+	uint64_t last_tick = data->motor_data.heartbeat_status.heartbeat_timestamp;
 	// uint64_t probe_tick = data->motor_data.heartbeat_status.probe_tick;
 	uint64_t current_tick = (uint64_t)k_uptime_get();
 	bool prev_alive = data->motor_data.heartbeat_status.is_alive;
@@ -415,14 +415,14 @@ int motor_lk_update_heartbeat_status(const struct device *dev)
 	if (last_tick == 0U) {
 		LOG_WRN_RATELIMIT_RATE(1000,
 			"[lk_motor_err] motor offline! no first CAN frame received (%s, rx=0x%03x)",
-			(cfg != NULL && cfg->motor_label != NULL) ? cfg->motor_label : "unknown",
-			(cfg != NULL) ? (unsigned int)cfg->rx_id : 0U);
+			(config != NULL && config->motor_label != NULL) ? config->motor_label : "unknown",
+			(config != NULL) ? (unsigned int)config->rx_id : 0U);
 		data->motor_data.heartbeat_status.is_alive = false;
 		k_spin_unlock(&data->lock, key);
 		return 0;
 	}
 	// TODO: 原本是打算设定一个probe机制，但是会导致heartbeat>probe,因为同时接收也会更新heartbeat时间戳
-	// if (cfg->control_mode != MOTOR_LK_MODE_MULTI_TORQUE) { // 单电机控制模式，心跳由主动探测触发，探测时间戳为准
+	// if (config->control_mode != MOTOR_LK_MODE_MULTI_TORQUE) { // 单电机控制模式，心跳由主动探测触发，探测时间戳为准
 	// 	elapsed = probe_tick - last_tick;
 	// }
 	// else { // 多电机控制模式，心跳由接收回调触发，心跳时间戳为准
@@ -438,9 +438,9 @@ int motor_lk_update_heartbeat_status(const struct device *dev)
 			memset(&data->motor_data.rx_data, 0, sizeof(data->motor_data.rx_data));
 			LOG_ERR("[lk_motor_err] motor offline (%s, rx=0x%03x): no CAN frames for "
 				"%llu ms",
-				(cfg != NULL && cfg->motor_label != NULL) ? cfg->motor_label
+				(config != NULL && config->motor_label != NULL) ? config->motor_label
 									  : "unknown",
-				(cfg != NULL) ? (unsigned int)cfg->rx_id : 0U,
+				(config != NULL) ? (unsigned int)config->rx_id : 0U,
 				(unsigned long long)elapsed);
 		}
 	} else {
@@ -456,20 +456,20 @@ int motor_lk_update_heartbeat_status(const struct device *dev)
  * @brief 暴露给中间件的修改发送频率接口，修改后会立即生效
  *
  * @param dev
- * @param new_feq
+ * @param new_freq
  * @return int
  */
-static int motor_lk_can_change_tx_feq(const struct device *dev, uint16_t new_feq)
+static int motor_lk_can_change_tx_freq(const struct device *dev, uint16_t new_freq)
 {
     motor_lk_data_t *data = dev->data;
     if (data == NULL) {
-        LOG_ERR("[lk_motor_err] change Tx feq Invalid arguments");
+        LOG_ERR("[lk_motor_err] change transmit frequency Invalid arguments");
         return -EINVAL;
     }
     k_spinlock_key_t key = k_spin_lock(&data->lock);
-    data->Tx_feq = new_feq;
+    data->tx_freq = new_freq;
     k_spin_unlock(&data->lock, key);
-    LOG_WRN("[lk_motor] Tx frequency changed to %u Hz", new_feq);
+    LOG_WRN("[lk_motor] Tx frequency changed to %u Hz", new_freq);
     return 0;
 }
 
@@ -506,9 +506,9 @@ static int motor_lk_can_get_heartbeat_status(const struct device *dev)
  *        如果在多核平台上使用，请自行加锁保护！！！！！或者改成双缓冲及快照
  *
  * @param dev
- * @return const smotor_receive_data_t*
+ * @return const motor_rx_data_t*
  */
-static int motor_lk_can_get_rxdata(const struct device *dev, smotor_receive_data_t *rx)
+static int motor_lk_can_get_rxdata(const struct device *dev, motor_rx_data_t *rx)
 {
     if (dev == NULL || rx == NULL) {
         return -EINVAL;
@@ -525,55 +525,55 @@ static int motor_lk_can_get_rxdata(const struct device *dev, smotor_receive_data
 
 static const motor_config_t *motor_lk_get_config(const struct device *dev)
 {
-	const motor_lk_cfg_t *cfg = (const motor_lk_cfg_t *)dev->config;
-	return cfg != NULL ? &cfg->common : NULL;
+	const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
+	return config != NULL ? &config->common : NULL;
 }
 
 static uint32_t motor_lk_get_capabilities(const struct device *dev)
 {
-	const motor_lk_cfg_t *cfg = (const motor_lk_cfg_t *)dev->config;
-	if (cfg == NULL) {
+	const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
+	if (config == NULL) {
 		return 0U;
 	}
-	if (cfg->motor_type != MOTOR_LK_TYPE_MG && cfg->motor_type != MOTOR_LK_TYPE_MF &&
-	    cfg->motor_type != MOTOR_LK_TYPE_MH) {
+	if (config->motor_type != MOTOR_LK_TYPE_MG && config->motor_type != MOTOR_LK_TYPE_MF &&
+	    config->motor_type != MOTOR_LK_TYPE_MH) {
 		return 0U;
 	}
-	return cfg->control_mode == MOTOR_LK_MODE_SINGLE_CONTROL
+	return config->control_mode == MOTOR_LK_MODE_SINGLE_CONTROL
 		       ? MOTOR_CAP_SPEED | MOTOR_CAP_POSITION
 		       : 0U;
 }
 
-static int motor_lk_set_speed(const struct device *dev, float speed_rpm)
+static int motor_lk_set_speed(const struct device *dev, float speed)
 {
-	const motor_lk_cfg_t *cfg = (const motor_lk_cfg_t *)dev->config;
-	if (cfg == NULL || !isfinite(speed_rpm)) {
+	const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
+	if (config == NULL || !isfinite(speed)) {
 		return -EINVAL;
 	}
-	if (cfg->motor_type == MOTOR_LK_TYPE_MS || cfg->control_mode != MOTOR_LK_MODE_SINGLE_CONTROL) {
+	if (config->motor_type == MOTOR_LK_TYPE_MS || config->control_mode != MOTOR_LK_MODE_SINGLE_CONTROL) {
 		return -ENOTSUP;
 	}
-	const float speed_dps = speed_rpm * 6.0F;
-	return single_speedcontrol(dev, CLAMP(speed_dps, -32768.0F, 32767.0F), 0);
+	const float target_speed = speed * 6.0F;
+	return single_speed_control(dev, CLAMP(target_speed, -32768.0F, 32767.0F), 0);
 }
 
-static int motor_lk_set_position(const struct device *dev, float position_deg)
+static int motor_lk_set_position(const struct device *dev, float position)
 {
-	const motor_lk_cfg_t *cfg = (const motor_lk_cfg_t *)dev->config;
-	if (cfg == NULL || !isfinite(position_deg)) {
+	const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
+	if (config == NULL || !isfinite(position)) {
 		return -EINVAL;
 	}
-	if (cfg->motor_type == MOTOR_LK_TYPE_MS || cfg->control_mode != MOTOR_LK_MODE_SINGLE_CONTROL) {
+	if (config->motor_type == MOTOR_LK_TYPE_MS || config->control_mode != MOTOR_LK_MODE_SINGLE_CONTROL) {
 		return -ENOTSUP;
 	}
-	return single_mulposctrl1(dev, position_deg * 100.0F);
+	return single_multi_turn_position_control_1(dev, position * 100.0F);
 }
 
 static void motor_lk_get_report(const struct device *dev, motor_report_t *report)
 {
-	const motor_lk_cfg_t *cfg = (const motor_lk_cfg_t *)dev->config;
+	const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
 	motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
-	if (cfg == NULL || data == NULL || report == NULL) {
+	if (config == NULL || data == NULL || report == NULL) {
 		__ASSERT(false, "invalid LK report arguments");
 		return;
 	}
@@ -582,19 +582,19 @@ static void motor_lk_get_report(const struct device *dev, motor_report_t *report
 		return;
 	}
 	k_spinlock_key_t key = k_spin_lock(&data->lock);
-	const smotor_receive_data_t rx_snapshot = data->motor_data.rx_data;
-	report->angle_deg = data->accumulated_angle_deg;
+	const motor_rx_data_t rx_snapshot = data->motor_data.rx_data;
+	report->angle = data->accumulated_angle;
 	k_spin_unlock(&data->lock, key);
-	const smotor_receive_data_t *rx = &rx_snapshot;
-	if (motor_rx_has(rx, MOTOR_RX_VALID_ENCODER) && cfg->common.encoder_counts_per_motor_rev != 0U) {
+	const motor_rx_data_t *rx = &rx_snapshot;
+	if (motor_rx_has(rx, MOTOR_RX_VALID_ENCODER) && config->common.encoder_cpr != 0U) {
 		report->valid_mask |= MOTOR_REPORT_VALID_ANGLE;
 	}
 	if (motor_rx_has(rx, MOTOR_RX_VALID_SPEED)) {
-		report->speed_rpm = (float)rx->speed / 6.0F / cfg->common.transmission_ratio;
+		report->speed = (float)rx->speed / 6.0F / config->common.gear_ratio;
 		report->valid_mask |= MOTOR_REPORT_VALID_SPEED;
 	}
-	if (motor_rx_has(rx, MOTOR_LK)) {
-		report->temperature_c = rx->specific_data.lk.temp;
+	if (motor_rx_has(rx, MOTOR_RX_TYPE_LK)) {
+		report->temp = rx->specific_data.lk.temp;
 		report->valid_mask |= MOTOR_REPORT_VALID_TEMPERATURE;
 	}
 }
@@ -608,7 +608,7 @@ static const motor_lk_single_data_t *motor_lk_can_get_single_data(const struct d
 {
 	motor_lk_data_t *data = dev->data;
 	if (data == NULL) {
-		LOG_WRN("[lk_motor_err] get_single_data dev NULL");
+		LOG_WRN("[lk_motor_err] get_single_motor_data dev NULL");
 		return NULL;
 	}
 
@@ -616,36 +616,36 @@ static const motor_lk_single_data_t *motor_lk_can_get_single_data(const struct d
 }
 
 const lk_special_api_t motor_lk_can_special_api = {
-	.get_single_data = motor_lk_can_get_single_data,
-	.single_openloop_control = motor_lk_single_openloopcontrol,
-	.single_closedloop_control = motor_lk_single_closedloopcontrol,
-	.single_speedcontrol = motor_lk_single_speedcontrol,
-	.single_mulposctrl1 = motor_lk_single_mulposcontrol1,
-	.single_mulposctrl2 = motor_lk_single_mulposcontrol2,
-	.single_sigposctrl1 = motor_lk_single_sigposcontrol1,
-	.single_sigposctrl2 = motor_lk_single_sigposcontrol2,
-	.single_increposctrl1 = motor_lk_single_increposcontrol1,
-	.single_increposctrl2 = motor_lk_single_increposcontrol2,
-	.multi_speedcontrol = motor_lk_multi_speedcontrol,
-	.multi_positcontrol = motor_lk_multi_positcontrol,
-	.multi_mixcontrol = motor_lk_multi_mixcontrol,
-	.writeparam_anglepid = motor_lk_writeparam_anglepid,
-	.writeparam_speedpid = motor_lk_writeparam_speedpid,
-	.writeparam_currentpid = motor_lk_writeparam_currentpid,
-	.writeparam_torquelimit = motor_lk_writeparam_torquelimit,
-	.writeparam_speedlimit = motor_lk_writeparam_speedlimit,
-	.writeparam_anglelimit = motor_lk_writeparam_anglelimit,
-	.writeparam_currentramp = motor_lk_writeparam_currentramp,
-	.writeparam_speedramp = motor_lk_writeparam_speedramp,
+	.get_single_motor_data = motor_lk_can_get_single_data,
+	.single_open_loop_control = motor_lk_single_open_loop_control,
+	.single_torque_control = motor_lk_single_torque_control,
+	.single_speed_control = motor_lk_single_speed_control,
+	.single_multi_turn_position_control_1 = motor_lk_single_multi_turn_position_control_1,
+	.single_multi_turn_position_control_2 = motor_lk_single_multi_turn_position_control_2,
+	.single_single_turn_position_control_1 = motor_lk_single_single_turn_position_control_1,
+	.single_single_turn_position_control_2 = motor_lk_single_single_turn_position_control_2,
+	.single_incremental_position_control_1 = motor_lk_single_incremental_position_control_1,
+	.single_incremental_position_control_2 = motor_lk_single_incremental_position_control_2,
+	.multi_speed_control = motor_lk_multi_speed_control,
+	.multi_position_control = motor_lk_multi_position_control,
+	.multi_mixed_control = motor_lk_multi_mixed_control,
+	.write_parameter_anglepid = motor_lk_writeparam_anglepid,
+	.write_parameter_speedpid = motor_lk_writeparam_speedpid,
+	.write_parameter_currentpid = motor_lk_writeparam_currentpid,
+	.write_parameter_torquelimit = motor_lk_writeparam_torquelimit,
+	.write_parameter_speedlimit = motor_lk_writeparam_speedlimit,
+	.write_parameter_anglelimit = motor_lk_writeparam_anglelimit,
+	.write_parameter_currentramp = motor_lk_writeparam_currentramp,
+	.write_parameter_speedramp = motor_lk_writeparam_speedramp,
 };
 
 
 const motor_driver_api_t motor_lk_can_api = {
-    .register_motor = motor_lk_can_register_motor,
-    .change_tx_feq = motor_lk_can_change_tx_feq,
-    .torque_control = motor_lk_multi_torquecontrol,
-    .get_heartbeat_status = motor_lk_can_get_heartbeat_status,
-    .get_rxdata = motor_lk_can_get_rxdata,
+    .motor_register = motor_lk_can_register_motor,
+    .change_tx_freq = motor_lk_can_change_tx_freq,
+    .set_torque_current = motor_lk_multi_torque_control,
+    .is_online = motor_lk_can_get_heartbeat_status,
+    .get_rx_data = motor_lk_can_get_rxdata,
 	.clear_error = motor_lk_clearerror,
 	.disable = motor_lk_disable,
 	.enable = motor_lk_enable,
@@ -668,27 +668,27 @@ const motor_driver_api_t motor_lk_can_api = {
  */
 int motor_lk_can_init(const struct device *dev)
 {
-	const motor_lk_cfg_t *cfg = dev->config;
+	const motor_lk_config_t *config = dev->config;
 	motor_lk_data_t *data = dev->data;
 
-	if (!device_is_ready(cfg->can_dev)) {
+	if (!device_is_ready(config->can_dev)) {
 		return -ENODEV;
 	}
 
-	int start_ret = can_start(cfg->can_dev);
+	int start_ret = can_start(config->can_dev);
 	if ((start_ret < 0) && (start_ret != -EALREADY)) {
 		LOG_ERR("[lk_motor_err] Failed to start CAN device, error: %d", start_ret);
 		return start_ret;
 	}
 
 #if defined(CONFIG_CAN_RX_MANAGER)
-	if ((cfg->rx_mgr == NULL) || !device_is_ready(cfg->rx_mgr)) {
+	if ((config->rx_mgr == NULL) || !device_is_ready(config->rx_mgr)) {
 		__ASSERT(false, "[lk_motor_err] RX manager not ready for device %s", dev->name);
 		return -ENODEV;
 	}
 #endif
 #if defined(CONFIG_CAN_TX_MANAGER)
-	if ((cfg->tx_mgr == NULL) || !device_is_ready(cfg->tx_mgr)) {
+	if ((config->tx_mgr == NULL) || !device_is_ready(config->tx_mgr)) {
 		__ASSERT(false, "[lk_motor_err] TX manager not ready for device %s", dev->name);
 		return -ENODEV;
 	}
@@ -696,10 +696,10 @@ int motor_lk_can_init(const struct device *dev)
 
 	data->registered = false;
 	memset(&data->motor_data, 0, sizeof(data->motor_data));
-	data->motor_data.interface_ptr = (void *)cfg;
+	data->motor_data.interface_ptr = (void *)config;
 	data->motor_data.rx_data.valid_mask = 0U;
 	data->motor_data.heartbeat_status.is_alive = false;
-	data->motor_data.heartbeat_status.heartbeat_tick = 0;
+	data->motor_data.heartbeat_status.heartbeat_timestamp = 0;
 
 #if defined(CONFIG_BLDCM_HEARTBEAT_AUTOCHECK)
 	data->dev_self = dev;
@@ -722,10 +722,10 @@ int motor_lk_can_init(const struct device *dev)
 #define MOTOR_LK_DEFINE(inst)                                                                     \
 	static motor_lk_single_data_t motor_lk_single_data_##inst = {                               \
 	};                                                                                         \
-	static const motor_lk_cfg_t motor_lk_cfg_##inst = {                                      \
+	static const motor_lk_config_t motor_lk_cfg_##inst = {                                   \
 		.common = {                                                                             \
-			.encoder_counts_per_motor_rev = (uint16_t)DT_INST_PROP(inst, motor_encoder),       \
-			.transmission_ratio = (uint8_t)DT_INST_PROP(inst, motor_transmission_ratio),       \
+			.encoder_cpr = (uint16_t)DT_INST_PROP(inst, encoder_cpr), \
+			.gear_ratio = (uint8_t)DT_INST_PROP(inst, gear_ratio),                              \
 		},                                                                                     \
 		.tx_id = (uint16_t)DT_INST_PROP(inst, tx_id),                                      \
 		.rx_id = (uint16_t)DT_INST_PROP(inst, rx_id),                                      \
@@ -745,7 +745,7 @@ int motor_lk_can_init(const struct device *dev)
 	static motor_lk_data_t motor_lk_data_##inst = {                                          \
 		.single_data = (DT_INST_ENUM_IDX(inst, control_mode) == 0) ? NULL :                  \
 				   &motor_lk_single_data_##inst,                                              \
-		.Tx_feq = (uint16_t)DT_INST_PROP(inst, tx_feq),                                    \
+		.tx_freq = (uint16_t)DT_INST_PROP(inst, tx_freq),                                    \
 	};                                                                                         \
 	DEVICE_DT_INST_DEFINE(inst, motor_lk_can_init, NULL, &motor_lk_data_##inst,              \
 			      &motor_lk_cfg_##inst, POST_KERNEL, CONFIG_BLDCM_INIT_PRIORITY,      \

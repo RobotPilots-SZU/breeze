@@ -50,7 +50,7 @@ typedef enum {
 	MOTOR_DJI_CONTROL_VELOCITY,
 } motor_dji_control_mode_t;
 
-typedef struct motor_dji_cfg_t {
+typedef struct motor_dji_config_t {
     motor_config_t common;
     uint16_t tx_id;
     uint16_t rx_id;
@@ -64,17 +64,17 @@ typedef struct motor_dji_cfg_t {
 #if defined(CONFIG_CAN_TX_MANAGER)
     const struct device *tx_mgr;            // 可选：发送管理器
 #endif
-} motor_dji_cfg_t;
+} motor_dji_config_t;
 
 typedef struct motor_dji_data_t
 {
-    smotor_data_t motor_data;
-    uint16_t Tx_feq;                        // 发送频率，单位Hz，0表示仅手动发送
+    motor_data_t motor_data;
+    uint16_t tx_freq;                        // 发送频率，单位Hz，0表示仅手动发送
     struct k_spinlock lock;                 // 保护 motor_data 的自旋锁，防止接收更新和心跳检测冲突
     bool registered;
     uint16_t last_encoder;
     bool encoder_initialized;
-    float accumulated_angle_deg;
+    float accumulated_angle;
 #if defined(CONFIG_CAN_RX_MANAGER)
     int rxmanager_slot_id;                  // CAN RX管理器 槽位ID
 #endif
@@ -85,7 +85,7 @@ typedef struct motor_dji_data_t
 #endif
 } motor_dji_data_t;
 
-static inline void motor_M3508_fillbuffer(motor_dji_data_t *data, const struct can_frame *frame)
+static inline void motor_dji_m3508_parse_rx_frame(motor_dji_data_t *data, const struct can_frame *frame)
 {
     data->motor_data.rx_data.encoder = (uint16_t)((frame->data[0] << 8) | frame->data[1]);
     data->motor_data.rx_data.speed = (int16_t)((frame->data[2] << 8) | frame->data[3]);
@@ -93,21 +93,21 @@ static inline void motor_M3508_fillbuffer(motor_dji_data_t *data, const struct c
     data->motor_data.rx_data.specific_data.m3508.temp = (int16_t)frame->data[6];
     data->motor_data.rx_data.valid_mask = (uint32_t)(MOTOR_RX_VALID_ENCODER |
                                                      MOTOR_RX_VALID_SPEED |
-                                                     MOTOR_RX_VALID_IQ |
-                                                     MOTOR_DJI_3508);
+                                                     MOTOR_RX_VALID_TORQUE_CURRENT |
+                                                     MOTOR_RX_TYPE_DJI_3508);
 }
 
-static inline void motor_M2006_fillbuffer(motor_dji_data_t *data, const struct can_frame *frame)
+static inline void motor_dji_m2006_parse_rx_frame(motor_dji_data_t *data, const struct can_frame *frame)
 {
     data->motor_data.rx_data.encoder = (uint16_t)((frame->data[0] << 8) | frame->data[1]);
     data->motor_data.rx_data.speed = (int16_t)((frame->data[2] << 8) | frame->data[3]);
     data->motor_data.rx_data.iq = (int16_t)((frame->data[4] << 8) | frame->data[5]);
     data->motor_data.rx_data.valid_mask = (uint32_t)(MOTOR_RX_VALID_ENCODER |
                                                      MOTOR_RX_VALID_SPEED |
-                                                     MOTOR_RX_VALID_IQ);
+                                                     MOTOR_RX_VALID_TORQUE_CURRENT);
 }
 
-static inline void motor_M6020_fillbuffer(motor_dji_data_t *data, const struct can_frame *frame)
+static inline void motor_dji_m6020_parse_rx_frame(motor_dji_data_t *data, const struct can_frame *frame)
 {
     data->motor_data.rx_data.encoder = (uint16_t)((frame->data[0] << 8) | frame->data[1]);
     data->motor_data.rx_data.speed = (int16_t)((frame->data[2] << 8) | frame->data[3]);
@@ -115,8 +115,8 @@ static inline void motor_M6020_fillbuffer(motor_dji_data_t *data, const struct c
     data->motor_data.rx_data.specific_data.m6020.temp = (int16_t)frame->data[6];
     data->motor_data.rx_data.valid_mask = (uint32_t)(MOTOR_RX_VALID_ENCODER |
                                                      MOTOR_RX_VALID_SPEED |
-                                                     MOTOR_RX_VALID_IQ |
-                                                     MOTOR_DJI_6020);
+                                                     MOTOR_RX_VALID_TORQUE_CURRENT |
+                                                     MOTOR_RX_TYPE_DJI_6020);
 }
 
 

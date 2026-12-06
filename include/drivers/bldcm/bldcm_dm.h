@@ -15,7 +15,7 @@ typedef enum {
     DM_MODE_MIT = 0,      // MIT模式
     DM_MODE_POS_VEL,      // 位置速度模式
     DM_MODE_VEL,          // 速度模式
-} dm_control_mode_t;
+} motor_dm_control_mode_t;
 
 typedef enum {
     MOTOR_DM_TYPE_UNKNOWN,
@@ -33,36 +33,36 @@ typedef enum {
 } motor_dm_mode_t;
 
 typedef struct motor_dm_config_param {
-    float pMax;             // 位置最大值，单位rad
-    float vMax;             // 速度最大值，单位rad/s
-    float tMax;             // 扭矩最大值，单位nm
-    dm_control_mode_t mode; // 控制模式
-} motor_dm_config_param_t;
+    float position_max;             // 位置最大值，单位rad
+    float velocity_max;             // 速度最大值，单位rad/s
+    float torque_max;             // 扭矩最大值，单位nm
+    motor_dm_control_mode_t mode; // 控制模式
+} motor_dm_config_parameters_t;
 
 /**
  * @brief 达妙电机寄存器读接口
  * @param dev 电机设备指针
- * @param reg_addr 寄存器地址
+ * @param register_address 寄存器地址
  *
  */
-typedef int (*motor_dm_read_reg)(const struct device *dev, uint8_t reg_addr);
+typedef int (*motor_dm_read_reg)(const struct device *dev, uint8_t register_address);
 
 /**
  * @brief 达妙电机写寄存器值接口
  * @param dev 电机设备指针
- * @param reg_addr 寄存器地址
+ * @param register_address 寄存器地址
  * @param data 寄存器数据
  *
  */
-typedef int (*motor_dm_write_reg)(const struct device *dev, uint8_t reg_addr, uint32_t data);
+typedef int (*motor_dm_write_reg)(const struct device *dev, uint8_t register_address, uint32_t data);
 
 /**
  * @brief 达妙电机保存寄存器值接口
  * @param dev 电机设备指针
- * @param reg_addr 寄存器地址
+ * @param register_address 寄存器地址
  *
  */
-typedef int (*motor_dm_store_reg)(const struct device *dev, uint8_t reg_addr);
+typedef int (*motor_dm_store_reg)(const struct device *dev, uint8_t register_address);
 
 /**
  * @brief 达妙电机设置当前位置为零点
@@ -75,12 +75,12 @@ typedef int (*motor_dm_save_zero)(const struct device *dev);
  * @param dev 电机设备
  * @param pos 位置值，范围由上位机设定
  * @param vel 速度值，范围由上位机设定
- * @param Kp 位置环比例增益，范围由上位机设定
- * @param Kd 位置环微分增益，范围由上位机设定
- * @param Tq 扭矩值，范围由上位机设定
+ * @param position_kp 位置环比例增益，范围由上位机设定
+ * @param position_kd 位置环微分增益，范围由上位机设定
+ * @param torque 扭矩值，范围由上位机设定
  *
  */
-typedef int (*motor_dm_mit_control)(const struct device *dev, float pos, float vel, float Kp, float Kd, float Tq);
+typedef int (*motor_dm_mit_control)(const struct device *dev, float pos, float vel, float position_kp, float position_kd, float torque);
 
 /**
  * @brief 达妙电机位置速度控制模式
@@ -116,34 +116,34 @@ struct dm_special_api
      * @brief 读取达妙电机寄存器
      *
      * @param dev
-     * @param reg_addr 寄存器地址
+     * @param register_address 寄存器地址
      * @return int
      */
-    static inline int dm_read_reg(const struct device *dev, uint8_t reg_addr)
+    static inline int dm_read_reg(const struct device *dev, uint8_t register_address)
     {
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
             if(!api || api->dm_api == NULL || api->dm_api->dm_read_reg == NULL) {
             return -ENOSYS;
         }
-        return api->dm_api->dm_read_reg(dev, reg_addr);
+        return api->dm_api->dm_read_reg(dev, register_address);
     }
 
-    static inline int dm_write_reg(const struct device *dev, uint8_t reg_addr, uint32_t data)
+    static inline int dm_write_reg(const struct device *dev, uint8_t register_address, uint32_t data)
     {
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
             if(!api || api->dm_api == NULL || api->dm_api->dm_write_reg == NULL) {
             return -ENOSYS;
         }
-        return api->dm_api->dm_write_reg(dev, reg_addr, data);
+        return api->dm_api->dm_write_reg(dev, register_address, data);
     }
 
-    static inline int dm_store_reg(const struct device *dev, uint8_t reg_addr)
+    static inline int dm_store_reg(const struct device *dev, uint8_t register_address)
     {
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
             if(!api || api->dm_api == NULL || api->dm_api->dm_store_reg == NULL) {
             return -ENOSYS;
         }
-        return api->dm_api->dm_store_reg(dev, reg_addr);
+        return api->dm_api->dm_store_reg(dev, register_address);
     }
 
     static inline int dm_save_zero(const struct device *dev)
@@ -155,13 +155,13 @@ struct dm_special_api
         return api->dm_api->dm_save_zero(dev);
     }
 
-    static inline int dm_mit_control(const struct device *dev, float pos, float vel, float Kp, float Kd, float Tq)
+    static inline int dm_mit_control(const struct device *dev, float pos, float vel, float position_kp, float position_kd, float torque)
     {
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
             if(!api || api->dm_api == NULL || api->dm_api->dm_mit_control == NULL) {
             return -ENOSYS;
         }
-        return api->dm_api->dm_mit_control(dev, pos, vel, Kp, Kd, Tq);
+        return api->dm_api->dm_mit_control(dev, pos, vel, position_kp, position_kd, torque);
     }
 
     static inline int dm_posvel_control(const struct device *dev, float pos, float vel)

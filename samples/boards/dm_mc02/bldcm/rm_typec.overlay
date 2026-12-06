@@ -36,12 +36,12 @@
         tx-manager = <&can_tx_mgr2>;
         tx-id = <0x200>;
         rx-id = <0x201>;
-        motor-type = "M3508";
+        motor-type = "m3508";
         label = "chassis_fl";
         control-mode = "torque";
-        Tx-feq = <1000>;
-        motor-encoder = <8192>;
-        motor-transmission-ratio = <19>;
+        tx-freq = <1000>;
+        encoder-cpr = <8192>;
+        gear-ratio = <19>;
     };
 
     chassis_fr:motor2{
@@ -52,12 +52,12 @@
         tx-manager = <&can_tx_mgr2>;
         tx-id = <0x200>;
         rx-id = <0x202>;
-        motor-type = "M3508";
+        motor-type = "m3508";
         label = "chassis_fr";
         control-mode = "torque";
-        Tx-feq = <1000>;
-        motor-encoder = <8192>;
-        motor-transmission-ratio = <19>;
+        tx-freq = <1000>;
+        encoder-cpr = <8192>;
+        gear-ratio = <19>;
     };
 
     arm_joint1:motor3{
@@ -68,12 +68,12 @@
         tx-manager = <&can_tx_mgr2>;
         tx-id = <0x280>;
         rx-id = <0x141>;
-        motor-type = "MG";
+        motor-type = "mg";
         label = "arm_joint1";
-        motor-encoder = <65535>;
-        motor-transmission-ratio = <6>;
-        Tx-feq = <1000>;
-        control-mode = "mlu_torque";
+        encoder-cpr = <65535>;
+        gear-ratio = <6>;
+        tx-freq = <1000>;
+        control-mode = "multi_torque";
     };
 
     arm_joint2:motor4{
@@ -84,16 +84,16 @@
         tx-manager = <&can_tx_mgr2>;
         tx-id = <0x02>;
         rx-id = <0x22>;
-        motor-type = "DM80";
+        motor-type = "dm80";
         label = "arm_joint2";
-        control-mode = "MIT";
-        Tx-feq = <1000>;
-        motor-encoder = <65535>;
-        motor-transmission-ratio = <9>;
-        vel-max = <45000>;          // 这里的整数都要除以1000才是实际的上限，必须与上位机的值对应
-        tq-max = <54000>;
-        pos-max = <3141>;
-        mit-params-limit = <500000 0 5000 0>;
+        control-mode = "mit";
+        tx-freq = <1000>;
+        encoder-cpr = <65535>;
+        gear-ratio = <9>;
+        velocity-limit = <45000>;          // 这里的整数都要除以1000才是实际的上限，必须与上位机的值对应
+        torque-limit = <54000>;
+        position-limit = <3141>;
+        mit-param-limits = <500000 0 5000 0>;
     };
 
 };

@@ -61,26 +61,26 @@ properties:
     required: true
     enum:
       - "unknown"
-      - "MG"
-      - "MF"
-      - "MS"
-      - "MH"
+      - "mg"
+      - "mf"
+      - "ms"
+      - "mh"
     description: |
       Type of lk motor.
 
-  motor-encoder:
+  encoder-cpr:
     type: int
     required: true
     description: |
       Number of encoder counts per revolution for the motor.
 
-  motor-transmission-ratio:
+  gear-ratio:
     type: int
     required: true
     description: |
-      Gearbox transmission ratio (output shaft speed / motor speed).ex: 1:19 -> 19
+      Motor speed divided by output shaft speed; for a 19:1 reduction use 19.
 
-  Tx-feq:
+  tx-freq:
     type: int
     required: true
     description: |
@@ -90,7 +90,7 @@ properties:
     type: string
     required: true
     enum:
-      - "mlu_torque"            # 扭矩控制模式，boadcast mode
-      - "single_control"        # 单电机模式，支持多种控制模式，详细请查看lk官方文档
+      - "multi_torque"            # 扭矩控制模式，boadcast mode
+      - "single"        # 单电机模式，支持多种控制模式，详细请查看lk官方文档
     description: |
       Control mode of the motor.
