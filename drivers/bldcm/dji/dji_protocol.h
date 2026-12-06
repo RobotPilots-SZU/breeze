@@ -71,13 +71,8 @@ typedef struct motor_dji_data_t
     motor_data_t motor_data;
     uint16_t tx_freq;                        // 发送频率，单位Hz，0表示仅手动发送
     struct k_spinlock lock;                 // 保护 motor_data 的自旋锁，防止接收更新和心跳检测冲突
-    bool registered;
     uint16_t last_encoder;
-    bool encoder_initialized;
     float accumulated_angle;
-#if defined(CONFIG_CAN_RX_MANAGER)
-    int rxmanager_slot_id;                  // CAN RX管理器 槽位ID
-#endif
 
 #if defined(CONFIG_BLDCM_HEARTBEAT_AUTOCHECK)
     const struct device *dev_self;          // 指向自身设备的指针，用于心跳自动检测
