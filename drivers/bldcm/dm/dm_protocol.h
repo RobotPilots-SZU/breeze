@@ -86,10 +86,6 @@ typedef struct motor_dm_data_t
     uint16_t tx_freq;                        // 发送频率，单位Hz，0表示仅手动发送
     uint8_t multi_torque_offset;            // 预计算的多电机扭矩帧偏移
     struct k_spinlock lock;                 // 保护 motor_data 的自旋锁，防止接收更新和心跳检测冲突
-    bool registered;
-#if defined(CONFIG_CAN_RX_MANAGER)
-    int rxmanager_slot_id;                  // CAN RX管理器 槽位ID
-#endif
 
 #if defined(CONFIG_BLDCM_HEARTBEAT_AUTOCHECK)
     const struct device *dev_self;          // 指向自身设备的指针，用于心跳自动检测
@@ -129,14 +125,9 @@ static inline uint16_t float_to_uint(float x, float xmin, float xmax, uint8_t bi
 
 /*---------------------------------------------------dm_receive_protocol----------------------------------------------------- */
 
-static inline int motor_dm_receive_data(const motor_dm_config_t *config, motor_rx_data_t *rx,
+static inline void motor_dm_receive_data(const motor_dm_config_t *config, motor_rx_data_t *rx,
                                     const struct can_frame *frame)
 {
-    if(rx == NULL || frame == NULL || config == NULL) {
-        LOG_ERR("[dm_motor_err] Invalid arguments to motor_dm_revdata");
-        return -EINVAL;
-    }
-
     rx->specific_data.dm.error_state = (uint8_t)(frame->data[0] >> 4);
     rx->encoder = (uint16_t)((frame->data[1] << 8) | frame->data[2]);
     rx->speed = (int16_t)(frame->data[3] << 4 | frame->data[4] >> 4);
@@ -151,26 +142,15 @@ static inline int motor_dm_receive_data(const motor_dm_config_t *config, motor_r
         uint_to_float(rx->encoder, config->parameter_limits.position_min, config->parameter_limits.position_max, 16);
     rx->specific_data.dm.torque =
         uint_to_float(rx->iq, config->parameter_limits.torque_min, config->parameter_limits.torque_max, 12);
-    return 0;
 }
 
 /**
  * @brief 达妙电机读取寄存器返回数据的解析函数
  *
  * @param frame
- * @return motor_register_data_t*
  */
-static inline bool motor_dm_readreg_back(motor_register_data_t *register_data, const struct can_frame *frame)
+static inline void motor_dm_readreg_back(motor_register_data_t *register_data, const struct can_frame *frame)
 {
-    if (register_data == NULL || frame == NULL) {
-        LOG_ERR("[dm_motor_err] Invalid arguments to readreg back function");
-        return false;
-    }
-    if(frame->data[2] != DM_CMD_R_REG)
-    {
-        LOG_ERR("[dm_motor_err] Received CAN frame is not a read register response");
-        return false;
-    }
     register_data->can_id = frame->data[0] | (frame->data[1] << 8);
 
     register_data->register_address = frame->data[3];
@@ -178,7 +158,6 @@ static inline bool motor_dm_readreg_back(motor_register_data_t *register_data, c
     register_data->data[1] = frame->data[5];
     register_data->data[2] = frame->data[6];
     register_data->data[3] = frame->data[7];
-    return true;
 }
 
 /**
@@ -190,12 +169,12 @@ static inline bool motor_dm_readreg_back(motor_register_data_t *register_data, c
 static inline bool motor_dm_writereg_back(motor_register_data_t *register_data, const struct can_frame *frame)
 {
     if (register_data == NULL || frame == NULL) {
-        LOG_ERR("[dm_motor_err] Invalid arguments to writereg back function");
+        LOG_ERR("Invalid arguments to writereg back function");
         return false;
     }
     if(frame->data[2] != DM_CMD_W_REG)
     {
-        LOG_ERR("[dm_motor_err] Received CAN frame is not a write register response");
+        LOG_ERR("Received CAN frame is not a write register response");
         return false;
     }
     register_data->can_id = frame->data[0] | (frame->data[1] << 8);
@@ -217,16 +196,16 @@ static inline bool motor_dm_writereg_back(motor_register_data_t *register_data, 
 static inline void motor_dm_storereg_back(const struct can_frame *frame)
 {
     if (frame == NULL) {
-        LOG_ERR("[dm_motor_err] Invalid arguments to storereg back function");
+        LOG_ERR("Invalid arguments to storereg back function");
         return;
     }
     uint16_t canID = frame->data[0] | (frame->data[1] << 8);
     if(frame->data[3] == 1 && frame->data[2] == DM_CMD_STORE)
     {
-        LOG_INF("[dm_motor_info] Store register successfully, motor ID: 0x%04X", canID);
+        LOG_INF("Store register successfully, motor ID: 0x%04X", canID);
         return;
     }
-    LOG_ERR("[dm_motor_err] Failed to store register, motor ID: 0x%04X", canID);
+    LOG_ERR("Failed to store register, motor ID: 0x%04X", canID);
     return;
 }
 
@@ -236,8 +215,10 @@ static inline void motor_dm_storereg_back(const struct can_frame *frame)
 static void motor_dm_one_shot_cb(const struct device *dev, int error, void *user_data)
 {
     ARG_UNUSED(dev);
-    ARG_UNUSED(error);
     ARG_UNUSED(user_data);
+    if (error != 0) {
+        LOG_ERR("CAN command transmission failed: %d", error);
+    }
 }
 
 /**
@@ -252,7 +233,7 @@ static inline int motor_dm_read_register(const struct device *dev, uint8_t regis
     motor_dm_config_t *config = (motor_dm_config_t *)dev->config;
     if(config == NULL)
     {
-        LOG_ERR("[dm_motor_err] Device config is NULL");
+        LOG_ERR("Device config is NULL");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -266,7 +247,7 @@ static inline int motor_dm_read_register(const struct device *dev, uint8_t regis
 
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[dm_motor_err] Failed to send read register command: %d", ret);
+        LOG_ERR("Failed to send read register command: %d", ret);
     }
     return ret;
 }
@@ -284,7 +265,7 @@ static inline int motor_dm_write_register(const struct device *dev, uint8_t regi
     motor_dm_config_t *config = (motor_dm_config_t *)dev->config;
     if(config == NULL)
     {
-        LOG_ERR("[dm_motor_err] Device config is NULL");
+        LOG_ERR("Device config is NULL");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -301,7 +282,7 @@ static inline int motor_dm_write_register(const struct device *dev, uint8_t regi
     item.data[7] = (data >> 24) & 0xFF;
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[dm_motor_err] Failed to send write register command: %d", ret);
+        LOG_ERR("Failed to send write register command: %d", ret);
     }
     return ret;
 }
@@ -318,7 +299,7 @@ static inline int motor_dm_store(const struct device *dev, uint8_t register_addr
     motor_dm_config_t *config = (motor_dm_config_t *)dev->config;
     if(config == NULL)
     {
-        LOG_ERR("[dm_motor_err] Device is NULL");
+        LOG_ERR("Device is NULL");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -331,7 +312,7 @@ static inline int motor_dm_store(const struct device *dev, uint8_t register_addr
     item.data[3] = register_address;                      // 寄存器地址
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[dm_motor_err] Failed to send store command: %d", ret);
+        LOG_ERR("Failed to send store command: %d", ret);
     }
     return ret;
 }
@@ -349,7 +330,7 @@ static inline int motor_dm_enable(const struct device *dev)
     motor_dm_config_t *config = (motor_dm_config_t *)dev->config;
     if(data == NULL || config == NULL)
     {
-        LOG_ERR("[dm_motor_err] Device data or config is NULL");
+        LOG_ERR("Device data or config is NULL");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -366,7 +347,7 @@ static inline int motor_dm_enable(const struct device *dev)
     item.data[7] = 0xFC;     // 达妙电机使能命令
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[dm_motor_err] Failed to send enable command: %d", ret);
+        LOG_ERR("Failed to send enable command: %d", ret);
     }
     return ret;
 }
@@ -383,7 +364,7 @@ static inline int motor_dm_disable(const struct device *dev)
     motor_dm_config_t *config = (motor_dm_config_t *)dev->config;
     if(data == NULL || config == NULL)
     {
-        LOG_ERR("[dm_motor_err] Device data or config is NULL");
+        LOG_ERR("Device data or config is NULL");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -400,7 +381,7 @@ static inline int motor_dm_disable(const struct device *dev)
     item.data[7] = 0xFD;     // 达妙电机失能命令
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[dm_motor_err] Failed to send disable command: %d", ret);
+        LOG_ERR("Failed to send disable command: %d", ret);
     }
     return ret;
 }
@@ -416,7 +397,7 @@ static inline int motor_dm_save_zero_pos(const struct device *dev)
     motor_dm_config_t *config = (motor_dm_config_t *)dev->config;
     if(config == NULL)
     {
-        LOG_ERR("[dm_motor_err] Device data or config is NULL");
+        LOG_ERR("Device data or config is NULL");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -434,7 +415,7 @@ static inline int motor_dm_save_zero_pos(const struct device *dev)
 
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[dm_motor_err] Failed to send save zero command: %d", ret);
+        LOG_ERR("Failed to send save zero command: %d", ret);
     }
     return ret;
 }
@@ -450,7 +431,7 @@ static inline int motor_dm_clear_error(const struct device *dev)
     motor_dm_config_t *config = (motor_dm_config_t *)dev->config;
     if(config == NULL)
     {
-        LOG_ERR("[dm_motor_err] Device data or config is NULL");
+        LOG_ERR("Device data or config is NULL");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -468,7 +449,7 @@ static inline int motor_dm_clear_error(const struct device *dev)
 
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[dm_motor_err] Failed to send clear error command: %d", ret);
+        LOG_ERR("Failed to send clear error command: %d", ret);
     }
     return ret;
 }
@@ -483,18 +464,12 @@ static inline int motor_dm_clear_error(const struct device *dev)
  * @param position_kp
  * @param position_kd
  * @param torque
- * @return int
  */
-static inline int motor_dm_encode_mit_command(const struct device *dev, float pos, float vel, float position_kp, float position_kd, float torque)
+static inline void motor_dm_encode_mit_command(const struct device *dev, float pos, float vel, float position_kp, float position_kd, float torque)
 {
     motor_dm_config_t *config = (motor_dm_config_t *)dev->config;
     motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
-    if(config == NULL || data == NULL)
-    {
-        LOG_ERR("[dm_motor_err] Device config or data is NULL");
-        return -EINVAL;
-    }
-
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
     data->motor_data.tx_data[0] = (float_to_uint(pos, config->parameter_limits.position_min, config->parameter_limits.position_max, 16) >> 8) & 0xFF;
     data->motor_data.tx_data[1] = float_to_uint(pos, config->parameter_limits.position_min, config->parameter_limits.position_max, 16) & 0xFF;
     data->motor_data.tx_data[2] = (float_to_uint(vel, config->parameter_limits.velocity_min, config->parameter_limits.velocity_max, 12) >> 4) & 0xFF;
@@ -505,7 +480,7 @@ static inline int motor_dm_encode_mit_command(const struct device *dev, float po
     data->motor_data.tx_data[6] = ((float_to_uint(position_kd, config->parameter_limits.kd_min, config->parameter_limits.kd_max, 12) & 0x0F) << 4)
                                 | ((float_to_uint(torque, config->parameter_limits.torque_min, config->parameter_limits.torque_max, 12) >> 8) & 0x0F);
     data->motor_data.tx_data[7] = float_to_uint(torque, config->parameter_limits.torque_min, config->parameter_limits.torque_max, 12) & 0xFF;
-    return 0;
+    k_spin_unlock(&data->lock, key);
 }
 
 /**
@@ -514,21 +489,15 @@ static inline int motor_dm_encode_mit_command(const struct device *dev, float po
  * @param dev
  * @param pos
  * @param vel 这个速度是梯形加速度运行下的最高速度，也就是匀速段的速度值。
- * @return int
  */
-static inline int motor_dm_position_velocity_control(const struct device *dev, float pos, float vel)
+static inline void motor_dm_position_velocity_control(const struct device *dev, float pos, float vel)
 {
-    motor_dm_config_t *config = (motor_dm_config_t *)dev->config;
     motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
-    if(config == NULL || data == NULL)
-    {
-        LOG_ERR("[dm_motor_err] Device config or data is NULL");
-        return -EINVAL;
-    }
 
     uint8_t *pbuf,*vbuf;
     pbuf = (uint8_t *)&pos;
     vbuf = (uint8_t *)&vel;
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
     data->motor_data.tx_data[0] = *pbuf;
     data->motor_data.tx_data[1] = *(pbuf + 1);
     data->motor_data.tx_data[2] = *(pbuf + 2);
@@ -537,8 +506,7 @@ static inline int motor_dm_position_velocity_control(const struct device *dev, f
     data->motor_data.tx_data[5] = *(vbuf + 1);
     data->motor_data.tx_data[6] = *(vbuf + 2);
     data->motor_data.tx_data[7] = *(vbuf + 3);
-    return 0;
-
+    k_spin_unlock(&data->lock, key);
 }
 
 /**
@@ -546,26 +514,19 @@ static inline int motor_dm_position_velocity_control(const struct device *dev, f
  *
  * @param dev
  * @param vel
- * @return int
  */
-static inline int motor_dm_velocity_control(const struct device *dev, float vel)
+static inline void motor_dm_velocity_control(const struct device *dev, float vel)
 {
-    motor_dm_config_t *config = (motor_dm_config_t *)dev->config;
     motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
-    if(config == NULL || data == NULL)
-    {
-        LOG_ERR("[dm_motor_err] Device config or data is NULL");
-        return -EINVAL;
-    }
 
     uint8_t *vbuf;
     vbuf = (uint8_t *)&vel;
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
     data->motor_data.tx_data[0] = *vbuf;
     data->motor_data.tx_data[1] = *(vbuf + 1);
     data->motor_data.tx_data[2] = *(vbuf + 2);
     data->motor_data.tx_data[3] = *(vbuf + 3);
-    return 0;
-
+    k_spin_unlock(&data->lock, key);
 }
 
 #ifdef __cplusplus

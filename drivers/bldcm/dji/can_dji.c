@@ -380,7 +380,7 @@ static int motor_dji_can_init(const struct device *dev)
     int start_ret = can_start(config->can_dev);
     if ((start_ret < 0) && (start_ret != -EALREADY))
     {
-        LOG_ERR("[dji_motor_err] Failed to start CAN device, error: %d", start_ret);
+        LOG_ERR("Failed to start CAN device, error: %d", start_ret);
         return start_ret;
     }
 

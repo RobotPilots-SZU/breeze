@@ -80,7 +80,7 @@ typedef int (*motor_dm_save_zero)(const struct device *dev);
  * @param torque 扭矩值，范围由上位机设定
  *
  */
-typedef int (*motor_dm_mit_control)(const struct device *dev, float pos, float vel, float position_kp, float position_kd, float torque);
+typedef void (*motor_dm_mit_control)(const struct device *dev, float pos, float vel, float position_kp, float position_kd, float torque);
 
 /**
  * @brief 达妙电机位置速度控制模式
@@ -89,7 +89,7 @@ typedef int (*motor_dm_mit_control)(const struct device *dev, float pos, float v
  * @param vel 这个速度是梯形加速度运行下的最高速度，也就是匀速段的速度值。
  *
  */
-typedef int (*motor_dm_posvel_control)(const struct device *dev, float pos, float vel);
+typedef void (*motor_dm_posvel_control)(const struct device *dev, float pos, float vel);
 
 /**
  * @brief 达妙电机速度控制模式，需要注意这个报文的dlc应该是4
@@ -97,7 +97,7 @@ typedef int (*motor_dm_posvel_control)(const struct device *dev, float pos, floa
  * @param vel 速度值
  *
  */
-typedef int (*motor_dm_vel_control)(const struct device *dev, float vel);
+typedef void (*motor_dm_vel_control)(const struct device *dev, float vel);
 
 struct dm_special_api
 {
@@ -161,7 +161,8 @@ struct dm_special_api
             if(!api || api->dm_api == NULL || api->dm_api->dm_mit_control == NULL) {
             return -ENOSYS;
         }
-        return api->dm_api->dm_mit_control(dev, pos, vel, position_kp, position_kd, torque);
+        api->dm_api->dm_mit_control(dev, pos, vel, position_kp, position_kd, torque);
+        return 0;
     }
 
     static inline int dm_posvel_control(const struct device *dev, float pos, float vel)
@@ -170,7 +171,8 @@ struct dm_special_api
             if(!api || api->dm_api == NULL || api->dm_api->dm_posvel_control == NULL) {
             return -ENOSYS;
         }
-        return api->dm_api->dm_posvel_control(dev, pos, vel);
+        api->dm_api->dm_posvel_control(dev, pos, vel);
+        return 0;
     }
 
     static inline int dm_vel_control(const struct device *dev, float vel)
@@ -179,7 +181,8 @@ struct dm_special_api
             if(!api || api->dm_api == NULL || api->dm_api->dm_vel_control == NULL) {
             return -ENOSYS;
         }
-        return api->dm_api->dm_vel_control(dev, vel);
+        api->dm_api->dm_vel_control(dev, vel);
+        return 0;
     }
 #ifdef __cplusplus
 }

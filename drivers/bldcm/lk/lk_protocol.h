@@ -117,14 +117,9 @@ typedef struct motor_lk_data_t {
 	motor_data_t motor_data;
 	motor_lk_single_data_t *single_data;        // 单电机专用数据，仅在单电机控制模式下使用
 	uint16_t last_encoder;
-	bool encoder_initialized;
 	float accumulated_angle;
     uint16_t tx_freq;                            // 发送频率，单位Hz，0表示仅手动发送
     struct k_spinlock lock;                     // 保护 motor_data 的自旋锁，防止接收更新和心跳检测冲突
-    bool registered;
-#if defined(CONFIG_CAN_RX_MANAGER)
-	int rxmanager_slot_id; // CAN RX管理器 槽位ID
-#endif
 
 #if defined(CONFIG_BLDCM_HEARTBEAT_AUTOCHECK)
 	const struct device *dev_self;   // 指向自身设备的指针，用于心跳自动检测
@@ -144,13 +139,13 @@ typedef struct motor_lk_data_t {
 static inline int motor_lk_multicontrol_iq(motor_lk_data_t *data, const struct can_frame *frame)
 {
 	if(data == NULL || frame == NULL) {
-		LOG_ERR("[lk_motor_err] multicontrol Invalid arguments");
+		LOG_ERR("multicontrol Invalid arguments");
 		return -EINVAL;
 	}
 
 	int cmd_id = frame->data[0];
 	if (cmd_id != CLOSED_LOOP_CONTROL) {
-		LOG_ERR("[lk_motor_err] cmd_id not match");
+		LOG_ERR("cmd_id not match");
 		return -EINVAL;
 	}
 
@@ -176,13 +171,13 @@ static inline int motor_lk_multicontrol_iq(motor_lk_data_t *data, const struct c
 static inline int motor_lk_read_state_1(motor_lk_data_t *data, const struct can_frame *frame)
 {
 	if(data == NULL || frame == NULL) {
-		LOG_ERR("[lk_motor_err] readstate Invalid arguments");
+		LOG_ERR("readstate Invalid arguments");
 		return -EINVAL;
 	}
 
 	int cmd_id = frame->data[0];
 	if (cmd_id != READ_MOTOR_STATE1 && cmd_id != CLEAR_MOTOR_ERROR) {
-		LOG_ERR("[lk_motor_err] cmd_id not match");
+		LOG_ERR("cmd_id not match");
 		return -EINVAL;
 	}
 
@@ -208,7 +203,7 @@ static inline int motor_lk_read_state_1(motor_lk_data_t *data, const struct can_
 static inline int motor_lk_read_state_2(motor_lk_data_t *data, const struct can_frame *frame, const motor_lk_config_t *config)
 {
 	if(data == NULL || frame == NULL || config == NULL) {
-		LOG_ERR("[lk_motor_err] readstate2 Invalid arguments");
+		LOG_ERR("readstate2 Invalid arguments");
 		return -EINVAL;
 	}
 	int cmd_id = frame->data[0];
@@ -217,7 +212,7 @@ static inline int motor_lk_read_state_2(motor_lk_data_t *data, const struct can_
         && cmd_id != MULTI_POSITION_CONTROL1 && cmd_id != MULTI_POSITION_CONTROL2
         && cmd_id != SINGLE_POSITION_CONTROL1 && cmd_id != SINGLE_POSITION_CONTROL2
         && cmd_id != INCRE_POSITION_CONTROL1 && cmd_id != INCRE_POSITION_CONTROL2) {
-		LOG_ERR("[lk_motor_err] cmd_id not match");
+		LOG_ERR("cmd_id not match");
 		return -EINVAL;
 	}
 
@@ -254,21 +249,21 @@ static inline int motor_lk_read_state_2(motor_lk_data_t *data, const struct can_
 static inline int motor_lk_read_state_3(motor_lk_data_t *data, const struct can_frame *frame, const motor_lk_config_t *config)
 {
 	if(data == NULL || frame == NULL || config == NULL) {
-		LOG_ERR("[lk_motor_err] readstate3 Invalid arguments");
+		LOG_ERR("readstate3 Invalid arguments");
 		return -EINVAL;
 	}
 
 	// MS电机不支持READ_MOTOR_STATE3命令
 	if(config->motor_type == MOTOR_LK_TYPE_MS)
 	{
-		LOG_ERR("[lk_motor_err] MS motor does not support readstate3");
+		LOG_ERR("MS motor does not support readstate3");
 		return -EINVAL;
 	}
 
 	int cmd_id = frame->data[0];
 	if(cmd_id != READ_MOTOR_STATE3)
 	{
-		LOG_ERR("[lk_motor_err] cmd_id not match");
+		LOG_ERR("cmd_id not match");
 		return -EINVAL;
 	}
 
@@ -294,14 +289,14 @@ static inline int motor_lk_read_state_3(motor_lk_data_t *data, const struct can_
 static inline int motor_lk_read_brake_state(motor_lk_data_t *data, const struct can_frame *frame)
 {
     if(data == NULL || frame == NULL) {
-        LOG_ERR("[lk_motor_err] readbreak Invalid arguments");
+        LOG_ERR("readbreak Invalid arguments");
         return -EINVAL;
     }
 
     int cmd_id = frame->data[0];
     if(cmd_id != READ_BRAKE_STATE)
     {
-        LOG_ERR("[lk_motor_err] cmd_id not match");
+        LOG_ERR("cmd_id not match");
         return -EINVAL;
     }
     // 0 表示刹车启动，1表示刹车释放
@@ -321,20 +316,20 @@ static inline int motor_lk_read_brake_state(motor_lk_data_t *data, const struct 
 static inline int motor_lk_read_control_parameter(motor_lk_data_t *data, const struct can_frame *frame, const motor_lk_config_t *config)
 {
     if(data == NULL || frame == NULL || config == NULL) {
-        LOG_ERR("[lk_motor_err] readparam Invalid arguments");
+        LOG_ERR("readparam Invalid arguments");
         return -EINVAL;
     }
 
     int cmd_id = frame->data[0];
     if(cmd_id != READ_CONTROL_PARAM)
     {
-        LOG_ERR("[lk_motor_err] cmd_id not match");
+        LOG_ERR("cmd_id not match");
         return -EINVAL;
     }
     // 多电机控制下是用不到这个命令的，因此也不会分配内存
     if (config->control_mode == MOTOR_LK_MODE_MULTI_TORQUE)
     {
-        LOG_ERR("[lk_motor_err] multicontrol mode does not support readparam");
+        LOG_ERR("multicontrol mode does not support readparam");
 	    return -EINVAL;
     }
 
@@ -384,7 +379,7 @@ static inline int motor_lk_read_control_parameter(motor_lk_data_t *data, const s
                                         ((uint32_t)frame->data[4]));
             break;
         default:
-            LOG_ERR("[lk_motor_err] unknown control_parameter_id: %d", data->single_data->control_param.control_parameter_id);
+            LOG_ERR("unknown control_parameter_id: %d", data->single_data->control_param.control_parameter_id);
             return -EINVAL;
     }
     return 0;
@@ -402,18 +397,18 @@ static inline int motor_lk_read_control_parameter(motor_lk_data_t *data, const s
 static inline int motor_lk_read_encoder(motor_lk_data_t *data, const struct can_frame *frame, const motor_lk_config_t *config)
 {
     if(data == NULL || frame == NULL || config == NULL) {
-        LOG_ERR("[lk_motor_err] readencoder Invalid arguments");
+        LOG_ERR("readencoder Invalid arguments");
         return -EINVAL;
     }
 
     int cmd_id = frame->data[0];
     if(cmd_id != READ_ENCODER)
     {
-        LOG_ERR("[lk_motor_err] cmd_id not match");
+        LOG_ERR("cmd_id not match");
         return -EINVAL;
     }
     if (config->control_mode == MOTOR_LK_MODE_MULTI_TORQUE) {
-	    LOG_ERR("[lk_motor_err] multicontrol mode does not support readencoder");
+	    LOG_ERR("multicontrol mode does not support readencoder");
 	    return -EINVAL;
     }
 
@@ -436,18 +431,18 @@ static inline int motor_lk_read_multi_turn_encoder(motor_lk_data_t *data, const 
 {
     if (data == NULL || frame == NULL || config == NULL)
     {
-        LOG_ERR("[lk_motor_err] readmultiencoder Invalid arguments");
+        LOG_ERR("readmultiencoder Invalid arguments");
         return -EINVAL;
     }
 
     int cmd_id = frame->data[0];
     if (cmd_id != READ_MULTI_ENCODER)
     {
-        LOG_ERR("[lk_motor_err] cmd_id not match");
+        LOG_ERR("cmd_id not match");
         return -EINVAL;
     }
     if (config->control_mode == MOTOR_LK_MODE_MULTI_TORQUE) {
-        LOG_ERR("[lk_motor_err] multicontrol mode does not support readmultiencoder");
+        LOG_ERR("multicontrol mode does not support readmultiencoder");
         return -EINVAL;
     }
 
@@ -477,18 +472,18 @@ static inline int motor_lk_read_single_turn_encoder(motor_lk_data_t *data, const
 {
     if (data == NULL || frame == NULL || config == NULL)
     {
-        LOG_ERR("[lk_motor_err] readsingleencoder Invalid arguments");
+        LOG_ERR("readsingleencoder Invalid arguments");
         return -EINVAL;
     }
 
     int cmd_id = frame->data[0];
     if (cmd_id != READ_SINGLE_ENCODER)
     {
-        LOG_ERR("[lk_motor_err] cmd_id not match");
+        LOG_ERR("cmd_id not match");
         return -EINVAL;
     }
     if (config->control_mode == MOTOR_LK_MODE_MULTI_TORQUE) {
-        LOG_ERR("[lk_motor_err] multicontrol mode does not support readsingleencoder");
+        LOG_ERR("multicontrol mode does not support readsingleencoder");
         return -EINVAL;
     }
 
@@ -511,14 +506,14 @@ static inline int motor_lk_set_encoder_zero(motor_lk_data_t *data, const struct 
 {
     if (data == NULL || frame == NULL)
     {
-        LOG_ERR("[lk_motor_err] setencoderzero Invalid arguments");
+        LOG_ERR("setencoderzero Invalid arguments");
         return -EINVAL;
     }
 
     int cmd_id = frame->data[0];
     if (cmd_id != SET_ENCODER_ZERO)
     {
-        LOG_ERR("[lk_motor_err] cmd_id not match");
+        LOG_ERR("cmd_id not match");
         return -EINVAL;
     }
 
@@ -536,14 +531,14 @@ static inline int motor_lk_set_encoder_position(motor_lk_data_t *data, const str
 {
     if (data == NULL || frame == NULL)
     {
-        LOG_ERR("[lk_motor_err] setencoderself Invalid arguments");
+        LOG_ERR("setencoderself Invalid arguments");
         return -EINVAL;
     }
 
     int cmd_id = frame->data[0];
     if (cmd_id != SET_ENCODER_SELF)
     {
-        LOG_ERR("[lk_motor_err] cmd_id not match");
+        LOG_ERR("cmd_id not match");
         return -EINVAL;
     }
 
@@ -574,7 +569,7 @@ static inline int motor_lk_writeparam_anglepid(const struct device *dev, int16_t
 {
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
     if(config == NULL) {
-        LOG_ERR("[lk_motor_err] anglepid Invalid arguments");
+        LOG_ERR("anglepid Invalid arguments");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -591,7 +586,7 @@ static inline int motor_lk_writeparam_anglepid(const struct device *dev, int16_t
     item.data[7] = (uint8_t)((angle_kd >> 8) & 0xFF);
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[lk_motor_err] Failed to write angle pid param command: %d", ret);
+        LOG_ERR("Failed to write angle pid param command: %d", ret);
     }
     return 0;
 }
@@ -600,7 +595,7 @@ static inline int motor_lk_writeparam_speedpid(const struct device *dev, int16_t
 {
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
     if(config == NULL) {
-        LOG_ERR("[lk_motor_err] speedpid Invalid arguments");
+        LOG_ERR("speedpid Invalid arguments");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -617,7 +612,7 @@ static inline int motor_lk_writeparam_speedpid(const struct device *dev, int16_t
     item.data[7] = (uint8_t)((speed_kd >> 8) & 0xFF);
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[lk_motor_err] Failed to write speed pid param command: %d", ret);
+        LOG_ERR("Failed to write speed pid param command: %d", ret);
     }
     return 0;
 }
@@ -627,7 +622,7 @@ static inline int motor_lk_writeparam_currentpid(const struct device *dev, int16
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
 
     if(config == NULL) {
-        LOG_ERR("[lk_motor_err] currentpid Invalid arguments");
+        LOG_ERR("currentpid Invalid arguments");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -644,7 +639,7 @@ static inline int motor_lk_writeparam_currentpid(const struct device *dev, int16
     item.data[7] = (uint8_t)((current_kd >> 8) & 0xFF);
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[lk_motor_err] Failed to write bus_current pid param command: %d", ret);
+        LOG_ERR("Failed to write bus_current pid param command: %d", ret);
     }
     return 0;
 }
@@ -653,7 +648,7 @@ static inline int motor_lk_writeparam_torquelimit(const struct device *dev, int1
 {
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
     if(config == NULL) {
-        LOG_ERR("[lk_motor_err] torquelimit Invalid arguments");
+        LOG_ERR("torquelimit Invalid arguments");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -666,7 +661,7 @@ static inline int motor_lk_writeparam_torquelimit(const struct device *dev, int1
     item.data[5] = (uint8_t)((torque_limit >> 8) & 0xFF);
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[lk_motor_err] Failed to write torque limit param command: %d", ret);
+        LOG_ERR("Failed to write torque limit param command: %d", ret);
     }
     return 0;
 }
@@ -675,7 +670,7 @@ static inline int motor_lk_writeparam_speedlimit(const struct device *dev, int32
 {
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
     if(config == NULL) {
-        LOG_ERR("[lk_motor_err] speedlimit Invalid arguments");
+        LOG_ERR("speedlimit Invalid arguments");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -690,7 +685,7 @@ static inline int motor_lk_writeparam_speedlimit(const struct device *dev, int32
     item.data[7] = (uint8_t)((speed_limit >> 24) & 0xFF);
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[lk_motor_err] Failed to write speed limit param command: %d", ret);
+        LOG_ERR("Failed to write speed limit param command: %d", ret);
     }
     return 0;
 }
@@ -699,7 +694,7 @@ static inline int motor_lk_writeparam_anglelimit(const struct device *dev, int32
 {
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
     if(config == NULL) {
-        LOG_ERR("[lk_motor_err] anglelimit Invalid arguments");
+        LOG_ERR("anglelimit Invalid arguments");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -714,7 +709,7 @@ static inline int motor_lk_writeparam_anglelimit(const struct device *dev, int32
     item.data[7] = (uint8_t)((angle_limit >> 24) & 0xFF);
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[lk_motor_err] Failed to write angle limit param command: %d", ret);
+        LOG_ERR("Failed to write angle limit param command: %d", ret);
     }
     return 0;
 }
@@ -723,7 +718,7 @@ static inline int motor_lk_writeparam_currentramp(const struct device *dev, int3
 {
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
     if(config == NULL) {
-        LOG_ERR("[lk_motor_err] currentramp Invalid arguments");
+        LOG_ERR("currentramp Invalid arguments");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -738,7 +733,7 @@ static inline int motor_lk_writeparam_currentramp(const struct device *dev, int3
     item.data[7] = (uint8_t)((current_ramp >> 24) & 0xFF);
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[lk_motor_err] Failed to write bus_current ramp param command: %d", ret);
+        LOG_ERR("Failed to write bus_current ramp param command: %d", ret);
     }
     return 0;
 }
@@ -747,7 +742,7 @@ static inline int motor_lk_writeparam_speedramp(const struct device *dev,int32_t
 {
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
     if(config == NULL) {
-        LOG_ERR("[lk_motor_err] speedramp Invalid arguments");
+        LOG_ERR("speedramp Invalid arguments");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -762,7 +757,7 @@ static inline int motor_lk_writeparam_speedramp(const struct device *dev,int32_t
     item.data[7] = (uint8_t)((speed_ramp >> 24) & 0xFF);
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[lk_motor_err] Failed to write speed ramp param command: %d", ret);
+        LOG_ERR("Failed to write speed ramp param command: %d", ret);
     }
     return 0;
 }
@@ -777,7 +772,7 @@ static inline int motor_lk_clearerror(const struct device *dev)
 {
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
     if(config == NULL) {
-        LOG_ERR("[lk_motor_err] clearerror Invalid arguments");
+        LOG_ERR("clearerror Invalid arguments");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -794,7 +789,7 @@ static inline int motor_lk_clearerror(const struct device *dev)
     item.data[7] = 0x00;
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[lk_motor_err] Failed to clear motor error: %d", ret);
+        LOG_ERR("Failed to clear motor error: %d", ret);
     }
     return 0;
 }
@@ -809,7 +804,7 @@ static inline int motor_lk_disable(const struct device *dev)
 {
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
     if(config == NULL) {
-        LOG_ERR("[lk_motor_err] disable Invalid arguments");
+        LOG_ERR("disable Invalid arguments");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -826,7 +821,7 @@ static inline int motor_lk_disable(const struct device *dev)
     item.data[7] = 0x00;
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[lk_motor_err] Failed to disable motor: %d", ret);
+        LOG_ERR("Failed to disable motor: %d", ret);
     }
     return 0;
 }
@@ -841,7 +836,7 @@ static inline int motor_lk_enable(const struct device *dev)
 {
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
     if(config == NULL) {
-        LOG_ERR("[lk_motor_err] enable Invalid arguments");
+        LOG_ERR("enable Invalid arguments");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -858,7 +853,7 @@ static inline int motor_lk_enable(const struct device *dev)
     item.data[7] = 0x00;
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[lk_motor_err] Failed to enable motor: %d", ret);
+        LOG_ERR("Failed to enable motor: %d", ret);
     }     return 0;
 }
 
@@ -872,7 +867,7 @@ static inline int motor_lk_stop(const struct device *dev)
 {
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
     if(config == NULL) {
-        LOG_ERR("[lk_motor_err] stop Invalid arguments");
+        LOG_ERR("stop Invalid arguments");
         return -EINVAL;
     }
     struct can_frame item = {0};
@@ -889,7 +884,7 @@ static inline int motor_lk_stop(const struct device *dev)
     item.data[7] = 0x00;
     int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
     if (ret < 0) {
-        LOG_ERR("[lk_motor_err] Failed to stop motor: %d", ret);
+        LOG_ERR("Failed to stop motor: %d", ret);
     }     return 0;
 }
 
@@ -906,17 +901,17 @@ static inline int motor_lk_single_open_loop_control(const struct device *dev, in
     motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
     k_spinlock_key_t key;
     if(data == NULL) {
-        LOG_ERR("[lk_motor_err] openloopcontrol Invalid arguments");
+        LOG_ERR("openloopcontrol Invalid arguments");
         return -EINVAL;
     }
      const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
     if(config == NULL) {
-        LOG_ERR("[lk_motor_err] openloopcontrol config is NULL");
+        LOG_ERR("openloopcontrol config is NULL");
         return -EINVAL;
     }
     if (config->motor_type != MOTOR_LK_TYPE_MS)
     {
-        LOG_ERR("[lk_motor_err] openloopcontrol only support MS motor");
+        LOG_ERR("openloopcontrol only support MS motor");
         return -EINVAL;
     }
     int16_t pw = clamp(power_control, -850, 850); // 电机的电流和扭矩因电机而异
@@ -947,17 +942,17 @@ static inline int motor_lk_single_torque_control(const struct device *dev, int16
     motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
     k_spinlock_key_t key;
     if(data == NULL) {
-        LOG_ERR("[lk_motor_err] closedloopcontrol Invalid arguments");
+        LOG_ERR("closedloopcontrol Invalid arguments");
         return -EINVAL;
     }
     const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
     if(config == NULL) {
-        LOG_ERR("[lk_motor_err] closedloopcontrol config is NULL");
+        LOG_ERR("closedloopcontrol config is NULL");
         return -EINVAL;
     }
      if (config->motor_type == MOTOR_LK_TYPE_MS)
     {
-        LOG_ERR("[lk_motor_err] closedloopcontrol only support MG/MF/MH motor");
+        LOG_ERR("closedloopcontrol only support MG/MF/MH motor");
         return -EINVAL;
     }
     int16_t iq = clamp(iq_control, -2048, 2048); // 电机的电流和扭矩因电机而异
@@ -989,17 +984,17 @@ static inline int motor_lk_single_speed_control(const struct device *dev, double
     motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
     k_spinlock_key_t key;
     if(data == NULL) {
-        LOG_ERR("[lk_motor_err] speedcontrol Invalid arguments");
+        LOG_ERR("speedcontrol Invalid arguments");
         return -EINVAL;
     }
      const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
     if(config == NULL) {
-        LOG_ERR("[lk_motor_err] speedcontrol config is NULL");
+        LOG_ERR("speedcontrol config is NULL");
         return -EINVAL;
     }
      if (config->motor_type == MOTOR_LK_TYPE_MS)
     {
-        LOG_ERR("[lk_motor_err] speedcontrol only support MG/MF/MH motor");
+        LOG_ERR("speedcontrol only support MG/MF/MH motor");
         return -EINVAL;
     }
 	int16_t iq = clamp(iq_control, -2048, 2048); // 电机的速度控制范围因电机而异
@@ -1037,7 +1032,7 @@ static inline int motor_lk_single_multi_turn_position_control_1(const struct dev
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
     k_spinlock_key_t key;
     if(data == NULL || config == NULL) {
-        LOG_ERR("[lk_motor_err] mulposcontrol1 Invalid arguments");
+        LOG_ERR("mulposcontrol1 Invalid arguments");
         return -EINVAL;
     }
 
@@ -1074,7 +1069,7 @@ static inline int motor_lk_single_multi_turn_position_control_2(const struct dev
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
     k_spinlock_key_t key;
     if(data == NULL || config == NULL) {
-        LOG_ERR("[lk_motor_err] mulposcontrol2 Invalid arguments");
+        LOG_ERR("mulposcontrol2 Invalid arguments");
         return -EINVAL;
     }
     uint8_t gear_ratio = config->common.gear_ratio;
@@ -1108,7 +1103,7 @@ static inline int motor_lk_single_single_turn_position_control_1(const struct de
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
     k_spinlock_key_t key;
     if(data == NULL || config == NULL) {
-        LOG_ERR("[lk_motor_err] sigposcontrol1 Invalid arguments");
+        LOG_ERR("sigposcontrol1 Invalid arguments");
         return -EINVAL;
     }
 
@@ -1144,7 +1139,7 @@ static inline int motor_lk_single_single_turn_position_control_2(const struct de
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
     k_spinlock_key_t key;
     if(data == NULL || config == NULL) {
-        LOG_ERR("[lk_motor_err] sigposcontrol2 Invalid arguments");
+        LOG_ERR("sigposcontrol2 Invalid arguments");
         return -EINVAL;
     }
     uint8_t gear_ratio = config->common.gear_ratio;
@@ -1178,7 +1173,7 @@ static inline int motor_lk_single_incremental_position_control_1(const struct de
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
     k_spinlock_key_t key;
     if(data == NULL || config == NULL) {
-        LOG_ERR("[lk_motor_err] increposcontrol1 Invalid arguments");
+        LOG_ERR("increposcontrol1 Invalid arguments");
         return -EINVAL;
     }
 
@@ -1213,7 +1208,7 @@ static inline int motor_lk_single_incremental_position_control_2(const struct de
     motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
     k_spinlock_key_t key;
     if(data == NULL || config == NULL) {
-        LOG_ERR("[lk_motor_err] increposcontrol2 Invalid arguments");
+        LOG_ERR("increposcontrol2 Invalid arguments");
         return -EINVAL;
     }
     uint8_t gear_ratio = config->common.gear_ratio;
@@ -1260,12 +1255,12 @@ static inline int motor_lk_multi_torque_control(const struct device *dev, int16_
 		case MOTOR_LK_TYPE_MH: // MH电机的限制值未知
             break;
         default:
-            LOG_ERR("[lk_motor_err] unknown motor type: %d", config->motor_type);
+            LOG_ERR("unknown motor type: %d", config->motor_type);
             return -EINVAL;
     }
     if(config->tx_id != 0x280)
     {
-        LOG_ERR("[lk_motor_err] torque control only support tx_id 0x280");
+        LOG_ERR("torque control only support tx_id 0x280");
         return -EINVAL;
     }
     key = k_spin_lock(&data->lock);
@@ -1291,7 +1286,7 @@ static inline int motor_lk_multi_speed_control(const struct device *dev, double 
 
     if(config->tx_id != 0x281)
     {
-        LOG_ERR("[lk_motor_err] speed control only support tx_id 0x281");
+        LOG_ERR("speed control only support tx_id 0x281");
         return -EINVAL;
     }
 
@@ -1322,7 +1317,7 @@ static inline int motor_lk_multi_position_control(const struct device *dev, doub
 
     if(config->tx_id != 0x282)
     {
-        LOG_ERR("[lk_motor_err] position control only support tx_id 0x282");
+        LOG_ERR("position control only support tx_id 0x282");
         return -EINVAL;
     }
     uint8_t gear_ratio = config->common.gear_ratio;
@@ -1352,7 +1347,7 @@ static inline int motor_lk_multi_mixed_control(const struct device *dev, uint16_
 
     if(config->tx_id != 0x288)
     {
-        LOG_ERR("[lk_motor_err] mix control only support tx_id 0x288");
+        LOG_ERR("mix control only support tx_id 0x288");
         return -EINVAL;
     }
     key = k_spin_lock(&data->lock);
