@@ -1,159 +1,93 @@
-#include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
+#include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
-#include <zephyr/sys/printk.h>
 
 #include <drivers/bldcm/bldcm.h>
-#include <drivers/bldcm/bldcm_dm.h>
-#ifdef CONFIG_CAN_TX_MANAGER
-#include <drivers/can_tx_manager.h>
-#endif
-#ifdef CONFIG_CAN_RX_MANAGER
-#include <drivers/can_rx_manager.h>
-#endif
-#include <string.h>
+#include <errno.h>
 #include <math.h>
 
 LOG_MODULE_REGISTER(app, LOG_LEVEL_INF);
 
-#define MOTOR_3508_CURRENT_MAX 10000
-#define MOTOR_2006_CURRENT_MAX 8000
-#define MOTOR_MG_CURRENT_MAX 2000
+struct sample_motor {
+    const struct device *dev;
+    bool needs_enable;
+};
 
-#define CHASSIS_FL_NODE DT_NODELABEL(chassis_fl)
-#define CHASSIS_FR_NODE DT_NODELABEL(chassis_fr)
-#define ARM_JOINT1_NODE DT_NODELABEL(arm_joint1)        // lk电机
-#define ARM_JOINT2_NODE DT_NODELABEL(arm_joint2)        // dm电机
+static const sample_motor motors[] = {
+    { DEVICE_DT_GET(DT_NODELABEL(chassis_fl)), false },
+    { DEVICE_DT_GET(DT_NODELABEL(chassis_fr)), false },
+    { DEVICE_DT_GET(DT_NODELABEL(arm_joint1)), false },
+    { DEVICE_DT_GET(DT_NODELABEL(arm_joint2)), true },
+};
 
-static float angle_rad = 0.0f;        // 正弦函数的角度（弧度）
-static const float ANGLE_STEP = 0.1f; // 每次调用的角度步长（控制正弦频率）
-#define M_PI 3.14159265358979323846   /* pi */
+/* The generic torque API uses output-shaft N·m for all motors. */
+static constexpr float torque_amplitude = 0.15f;
+static constexpr float phase_step = 0.1f;
+static constexpr float two_pi = 6.28318530718f;
 
-float choose_current_max(const char *motor_type) {
-    if(motor_type == NULL)
-    {
-        return MOTOR_3508_CURRENT_MAX; // 默认值
+static void log_feedback(const struct device *dev)
+{
+    motor_report_t report{};
+    motor_get_report(dev, &report);
+
+    if (report.valid_mask == 0U) {
+        return;
     }
-    if(strcmp(motor_type, "m3508") == 0) {
-        return MOTOR_3508_CURRENT_MAX;
-    } else if(strcmp(motor_type, "m2006") == 0) {
-        return MOTOR_2006_CURRENT_MAX;
-    } else if(strcmp(motor_type, "dm80") == 0) {
-        return DT_PROP(ARM_JOINT2_NODE, torque_limit) / 1000.0f;
-    } else if (strcmp(motor_type, "mg") == 0) {
-        return MOTOR_MG_CURRENT_MAX;
-    } else {
-        return 0;           // 未知电机不转
+
+    if ((report.valid_mask & MOTOR_REPORT_VALID_ANGLE) != 0U) {
+        LOG_INF("%s angle=%.2f deg", dev->name, (double)report.angle);
+    }
+    if ((report.valid_mask & MOTOR_REPORT_VALID_SPEED) != 0U) {
+        LOG_INF("%s speed=%.2f rpm", dev->name, (double)report.speed);
+    }
+    if ((report.valid_mask & MOTOR_REPORT_VALID_TORQUE) != 0U) {
+        LOG_INF("%s torque=%.2f N m", dev->name, (double)report.torque);
+    }
+    if ((report.valid_mask & MOTOR_REPORT_VALID_TEMPERATURE) != 0U) {
+        LOG_INF("%s temperature=%d C", dev->name, (int)report.temp);
     }
 }
 
-
 int main(void)
 {
-    LOG_INF("[app] start");
-    const struct device *motor_fl = DEVICE_DT_GET(CHASSIS_FL_NODE);
-    const struct device *motor_fr = DEVICE_DT_GET(CHASSIS_FR_NODE);
-    const struct device *arm_joint1 = DEVICE_DT_GET(ARM_JOINT1_NODE);
-    const struct device *arm_joint2 = DEVICE_DT_GET(ARM_JOINT2_NODE);
+    for (const auto &motor : motors) {
+        if (!device_is_ready(motor.dev)) {
+            LOG_ERR("Motor %s is not ready", motor.dev->name);
+            return -ENODEV;
+        }
 
-    if (!motor_fl) {
-        LOG_ERR("motor FL not found");
-        return -ENODEV;
-    }
-    if (!motor_fr) {
-        LOG_ERR("motor FR not found");
-        return -ENODEV;
-    }
-    if (!arm_joint1) {
-        LOG_ERR("arm_joint1 not found");
-        return -ENODEV;
-    }    
-    if (!arm_joint2) {
-        LOG_ERR("arm_joint2 not found");
-        return -ENODEV;
-    }
-    if (!device_is_ready(motor_fl)) {
-        LOG_ERR("motor FL not ready: %s", motor_fl->name);
-        return -ENODEV;
-    }
-    if (!device_is_ready(motor_fr)) {
-        LOG_ERR("motor FR not ready: %s", motor_fr->name);
-        return -ENODEV;
-    }
-    if (!device_is_ready(arm_joint1)) {
-        LOG_ERR("arm_joint1 not ready: %s", arm_joint1->name);
-        return -ENODEV;
-    }
-    if (!device_is_ready(arm_joint2)) {
-        LOG_ERR("joint_dm not ready: %s", arm_joint2->name);
-        return -ENODEV;
+        int ret = motor_set_torque(motor.dev, 0.0f);
+        if (ret < 0) {
+            LOG_ERR("Motor %s cannot accept a command: %d", motor.dev->name, ret);
+            return ret;
+        }
+
+        if (motor.needs_enable) {
+            ret = motor_enable(motor.dev);
+            if (ret < 0) {
+                LOG_ERR("Failed to enable motor %s: %d", motor.dev->name, ret);
+                return ret;
+            }
+        }
     }
 
-    float fl_current_max = choose_current_max(DT_PROP(CHASSIS_FL_NODE, motor_type));
-    float fr_current_max = choose_current_max(DT_PROP(CHASSIS_FR_NODE, motor_type));
-    float lk_current_max = choose_current_max(DT_PROP(ARM_JOINT1_NODE, motor_type));
-    float dm_current_max = choose_current_max(DT_PROP(ARM_JOINT2_NODE, motor_type));
-
-    motor_enable(arm_joint2);     // 达妙电机必须先使能
-
-    motor_register(motor_fl);
-    motor_register(motor_fr);
-    motor_register(arm_joint1);
-    motor_register(arm_joint2);
-
+    float phase = 0.0f;
     while (true) {
-        float sin_val = sin(angle_rad);
-        float flcurrent_float = fl_current_max * 0.15f * sin_val;
-        float frcurrent_float = fr_current_max * 0.15f * sin_val;
-        float lkcurrent_flaot = lk_current_max * 0.15f * sin_val;
-        float dmcurrent_float = dm_current_max * 0.15f * sin_val;
-        int flcurrent = (int)round(flcurrent_float);
-        int frcurrent = (int)round(frcurrent_float);
-        int lkcurrent = (int)round(lkcurrent_flaot);
-        int dmcurrent = (int)round(dmcurrent_float);
-
-        // 更新角度（循环0~2π，实现正弦波循环）
-        angle_rad += ANGLE_STEP;
-        if ((double)angle_rad >= 2 * M_PI)
-        {
-            angle_rad = 0.0f;
+        float wave = sinf(phase);
+        for (const auto &motor : motors) {
+            int ret = motor_set_torque(motor.dev, torque_amplitude * wave);
+            if (ret < 0) {
+                LOG_ERR("Failed to command motor %s: %d", motor.dev->name, ret);
+                return ret;
+            }
+            log_feedback(motor.dev);
         }
 
-        motor_rx_data_t fl{}, fr{}, joint1{}, joint2{};
-        (void)motor_get_rx_data(motor_fl, &fl);
-        (void)motor_get_rx_data(motor_fr, &fr);
-        (void)motor_get_rx_data(arm_joint1, &joint1);
-        (void)motor_get_rx_data(arm_joint2, &joint2);
-
-        if(motor_is_online(motor_fl) && motor_rx_has(&fl, MOTOR_RX_VALID_ENCODER)) {
-            LOG_INF("FL raw_angle=%d speed=%d bus_current=%d alive=%d temp=%d",
-                        (int)fl.encoder, (int)fl.speed, (int)fl.iq,
-                        motor_is_online(motor_fl) ? 1 : 0, (int)fl.specific_data.m3508.temp);
+        phase += phase_step;
+        if (phase >= two_pi) {
+            phase -= two_pi;
         }
-        if(motor_is_online(motor_fr) && motor_rx_has(&fr, MOTOR_RX_VALID_ENCODER)) {
-            LOG_INF("FR raw_angle=%d speed=%d bus_current=%d alive=%d temp=%d",
-                        (int)fr.encoder, (int)fr.speed, (int)fr.iq,
-                        motor_is_online(motor_fr) ? 1 : 0, (int)fr.specific_data.m3508.temp);
-        }
-        if(motor_is_online(arm_joint1) && motor_rx_has(&joint1, MOTOR_RX_TYPE_DM)) {
-            LOG_INF("JOINT_LK raw_angle=%d raw_speed=%d bus_current=%d alive=%d",
-                        joint1.encoder, (int)joint1.speed, (int)joint1.iq,
-                        motor_is_online(arm_joint1) ? 1 : 0);
-        }
-        if(motor_is_online(arm_joint2) && motor_rx_has(&joint2, MOTOR_RX_TYPE_DM)) {
-            LOG_INF("JOINT_DM raw_angle=%d raw_speed=%d angle=%.2f speed=%.2f alive=%d",
-                    (int)joint2.encoder, (int)joint2.speed, (double)joint2.specific_data.dm.position, (double)joint2.specific_data.dm.velocity,
-                    motor_is_online(arm_joint2) ? 1 : 0);
-        }
-
-        motor_set_torque_current(motor_fl, flcurrent);
-        motor_set_torque_current(motor_fr, frcurrent);
-        motor_set_torque_current(arm_joint1, lkcurrent);
-        dm_mit_control(arm_joint2, 0.0f, 0.0f, 0.0f, 0.0f, dmcurrent);
-        
         k_sleep(K_MSEC(100));
     }
-
-    return 0;
 }

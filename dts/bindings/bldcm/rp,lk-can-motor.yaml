@@ -78,6 +78,15 @@ properties:
     description: |
       Motor speed divided by output shaft speed; for a 19:1 reduction use 19.
 
+  torque-per-current-unit-micro-nm:
+    type: int
+    required: true
+    description: |
+      Motor-shaft torque in micro N·m per signed protocol current unit.
+      Calibrate for the motor and controller, including the current encoding.
+      The driver multiplies by gear-ratio for output-shaft torque. The same
+      coefficient is used for current commands and reported current feedback.
+
   tx-freq:
     type: int
     required: true

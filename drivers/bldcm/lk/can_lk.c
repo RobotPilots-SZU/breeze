@@ -296,13 +296,6 @@ static int motor_lk_update_heartbeat_status(const struct device *dev)
 }
 
 /**
- * @brief 暴露给中间件的修改发送频率接口，修改后会立即生效
- *
- * @param dev
- * @param new_freq
- * @return int
- */
-/**
  * @brief 获取电机心跳状态接口，供应用层/中间件调用
  *
  * @param dev
@@ -347,7 +340,20 @@ static uint32_t motor_lk_get_capabilities(const struct device *dev)
 	}
 	return config->control_mode == MOTOR_LK_MODE_SINGLE_CONTROL
 		       ? MOTOR_CAP_SPEED | MOTOR_CAP_POSITION
-		       : 0U;
+		       : MOTOR_CAP_TORQUE;
+}
+
+static int motor_lk_set_torque(const struct device *dev, float torque)
+{
+	const motor_lk_config_t *config = dev->config;
+	__ASSERT(isfinite(torque), "Invalid torque");
+	if (config->control_mode != MOTOR_LK_MODE_MULTI_TORQUE ||
+	    config->motor_type == MOTOR_LK_TYPE_MS) {
+		return -ENOTSUP;
+	}
+	float current = torque / (config->torque_per_current_unit * config->common.gear_ratio);
+	float limit = config->motor_type == MOTOR_LK_TYPE_MH ? (float)INT16_MAX : MGMF_CURRENT_MAX;
+	return motor_lk_multi_torque_control(dev, (int16_t)lroundf(CLAMP(current, -limit, limit)));
 }
 
 static int motor_lk_set_speed(const struct device *dev, float speed)
@@ -368,7 +374,7 @@ static int motor_lk_set_position(const struct device *dev, float position)
 	if (config->motor_type == MOTOR_LK_TYPE_MS || config->control_mode != MOTOR_LK_MODE_SINGLE_CONTROL) {
 		return -ENOTSUP;
 	}
-	return single_multi_turn_position_control_1(dev, position * 100.0F);
+	return single_multi_turn_position_control_1(dev, position);
 }
 
 static void motor_lk_get_report(const struct device *dev, motor_report_t *report)
@@ -391,6 +397,12 @@ static void motor_lk_get_report(const struct device *dev, motor_report_t *report
 	if (motor_rx_has(rx, MOTOR_RX_VALID_SPEED)) {
 		report->speed = (float)rx->speed / 6.0F / config->common.gear_ratio;
 		report->valid_mask |= MOTOR_REPORT_VALID_SPEED;
+	}
+	if (motor_rx_has(rx, MOTOR_RX_VALID_TORQUE_CURRENT) &&
+	    config->motor_type != MOTOR_LK_TYPE_MS) {
+		report->torque = (float)rx->iq * config->torque_per_current_unit *
+				 config->common.gear_ratio;
+		report->valid_mask |= MOTOR_REPORT_VALID_TORQUE;
 	}
 	if (motor_rx_has(rx, MOTOR_RX_TYPE_LK)) {
 		report->temp = rx->specific_data.lk.temp;
@@ -436,8 +448,6 @@ const lk_special_api_t motor_lk_can_special_api = {
 
 
 const motor_driver_api_t motor_lk_can_api = {
-    .motor_register = NULL,
-    .change_tx_freq = NULL,
     .set_torque_current = motor_lk_multi_torque_control,
     .is_online = motor_lk_can_get_heartbeat_status,
     .get_rx_data = motor_lk_can_get_rxdata,
@@ -447,7 +457,7 @@ const motor_driver_api_t motor_lk_can_api = {
 	.stop = motor_lk_stop,
 	.get_config = motor_lk_get_config,
 	.get_capabilities = motor_lk_get_capabilities,
-	.set_torque = NULL,
+	.set_torque = motor_lk_set_torque,
 	.set_speed = motor_lk_set_speed,
 	.set_position = motor_lk_set_position,
 	.get_report = motor_lk_get_report,
@@ -505,11 +515,16 @@ static int motor_lk_can_init(const struct device *dev)
 
 #define MOTOR_LK_TYPE(inst) DT_INST_ENUM_IDX(inst, motor_type)
 
+#define MOTOR_LK_CURRENT_LIMIT(inst) \
+	(MOTOR_LK_TYPE(inst) == MOTOR_LK_TYPE_MS ? 0.0F : \
+	 (MOTOR_LK_TYPE(inst) == MOTOR_LK_TYPE_MH ? (float)INT16_MAX : (float)MGMF_CURRENT_MAX))
+
 #define MOTOR_LK_DEFINE(inst)                                                                     \
 	IF_ENABLED(CONFIG_CAN_RX_MANAGER, (BUILD_ASSERT(CONFIG_BLDCM_INIT_PRIORITY > CONFIG_CAN_RX_MANAGER_INIT_PRIORITY, "RX manager must initialize first");)) \
 	IF_ENABLED(CONFIG_CAN_TX_MANAGER, (BUILD_ASSERT(CONFIG_BLDCM_INIT_PRIORITY > CONFIG_CAN_TX_MANAGER_INIT_PRIORITY, "TX manager must initialize first");)) \
 	BUILD_ASSERT(DT_INST_PROP(inst, encoder_cpr) > 0 && DT_INST_PROP(inst, encoder_cpr) <= UINT16_MAX, "Invalid encoder CPR"); \
 	BUILD_ASSERT(DT_INST_PROP(inst, gear_ratio) > 0 && DT_INST_PROP(inst, gear_ratio) <= UINT8_MAX, "Invalid gear ratio"); \
+	BUILD_ASSERT(DT_INST_PROP(inst, torque_per_current_unit_micro_nm) > 0, "Invalid torque/current coefficient"); \
 	BUILD_ASSERT(DT_INST_PROP(inst, rx_id) >= 0 && DT_INST_PROP(inst, rx_id) <= CAN_STD_ID_MASK, "Invalid RX ID"); \
 	BUILD_ASSERT(DT_INST_PROP(inst, tx_id) >= 0 && DT_INST_PROP(inst, tx_id) <= CAN_STD_ID_MASK, "Invalid TX ID"); \
 	BUILD_ASSERT(DT_INST_PROP(inst, tx_freq) >= 0 && DT_INST_PROP(inst, tx_freq) <= UINT16_MAX, "Invalid TX frequency"); \
@@ -521,12 +536,18 @@ static int motor_lk_can_init(const struct device *dev)
 		.common = {                                                                             \
 			.encoder_cpr = (uint16_t)DT_INST_PROP(inst, encoder_cpr), \
 			.gear_ratio = (uint8_t)DT_INST_PROP(inst, gear_ratio),                              \
+			.position_min = INT32_MIN / (100.0 * DT_INST_PROP(inst, gear_ratio)), \
+			.position_max = INT32_MAX / (100.0 * DT_INST_PROP(inst, gear_ratio)), \
+			.speed_min = -32768.0F / 6.0F, .speed_max = 32767.0F / 6.0F, \
+			.torque_max = MOTOR_LK_CURRENT_LIMIT(inst) * (float)DT_INST_PROP(inst, torque_per_current_unit_micro_nm) / 1000000.0F * (float)DT_INST_PROP(inst, gear_ratio), \
+			.torque_min = -MOTOR_LK_CURRENT_LIMIT(inst) * (float)DT_INST_PROP(inst, torque_per_current_unit_micro_nm) / 1000000.0F * (float)DT_INST_PROP(inst, gear_ratio), \
 		},                                                                                     \
 		.tx_id = (uint16_t)DT_INST_PROP(inst, tx_id),                                      \
 		.rx_id = (uint16_t)DT_INST_PROP(inst, rx_id),                                      \
 		.motor_label = DT_INST_PROP(inst, label),                                          \
 		.motor_type = (motor_lk_type_t)MOTOR_LK_TYPE(inst),                               \
 		.control_mode = (motor_lk_control_mode_t)MOTOR_LK_CONTROL_MODE(inst),             \
+		.torque_per_current_unit = (float)DT_INST_PROP(inst, torque_per_current_unit_micro_nm) / 1000000.0F, \
 		.can_dev = DEVICE_DT_GET(DT_INST_PHANDLE(inst, can_bus)),                          \
 		IF_ENABLED(CONFIG_CAN_RX_MANAGER, ( \
             .rx_mgr = DEVICE_DT_GET(DT_INST_PHANDLE(inst, rx_manager)), \

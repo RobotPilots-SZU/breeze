@@ -129,6 +129,8 @@ static inline void motor_dm_receive_data(const motor_dm_config_t *config, motor_
                                     const struct can_frame *frame)
 {
     rx->specific_data.dm.error_state = (uint8_t)(frame->data[0] >> 4);
+    rx->specific_data.dm.mos_temp = frame->data[6];
+    rx->specific_data.dm.motor_temp = frame->data[7];
     rx->encoder = (uint16_t)((frame->data[1] << 8) | frame->data[2]);
     rx->speed = (int16_t)(frame->data[3] << 4 | frame->data[4] >> 4);
     rx->iq = (int16_t)(((frame->data[4] & 0x0F) << 8) | frame->data[5]);
@@ -158,33 +160,6 @@ static inline void motor_dm_readreg_back(motor_register_data_t *register_data, c
     register_data->data[1] = frame->data[5];
     register_data->data[2] = frame->data[6];
     register_data->data[3] = frame->data[7];
-}
-
-/**
- * @brief 达妙电机写寄存器返回数据的解析函数
- *
- * @param frame
- * @return motor_register_data_t*
- */
-static inline bool motor_dm_writereg_back(motor_register_data_t *register_data, const struct can_frame *frame)
-{
-    if (register_data == NULL || frame == NULL) {
-        LOG_ERR("Invalid arguments to writereg back function");
-        return false;
-    }
-    if(frame->data[2] != DM_CMD_W_REG)
-    {
-        LOG_ERR("Received CAN frame is not a write register response");
-        return false;
-    }
-    register_data->can_id = frame->data[0] | (frame->data[1] << 8);
-
-    register_data->register_address = frame->data[3];         // 注意这里返回的是寄存器设置的值，不是实际值
-    register_data->data[0] = frame->data[4];
-    register_data->data[1] = frame->data[5];
-    register_data->data[2] = frame->data[6];
-    register_data->data[3] = frame->data[7];
-    return true;
 }
 
 /**

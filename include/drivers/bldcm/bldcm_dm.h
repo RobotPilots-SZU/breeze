@@ -12,12 +12,6 @@ extern "C"
 #endif
 
 typedef enum {
-    DM_MODE_MIT = 0,      // MIT模式
-    DM_MODE_POS_VEL,      // 位置速度模式
-    DM_MODE_VEL,          // 速度模式
-} motor_dm_control_mode_t;
-
-typedef enum {
     MOTOR_DM_TYPE_UNKNOWN,
     MOTOR_DM_TYPE_DM43,
     MOTOR_DM_TYPE_DM60,
@@ -26,18 +20,11 @@ typedef enum {
 } motor_dm_type_t;
 
 typedef enum {
-    MOTOR_DM_MODE_MULTI_TORQUE,
-    MOTOR_DM_MODE_MIT,
-    MOTOR_DM_MODE_POSITION_SPEED,
-    MOTOR_DM_MODE_SPEED,
+    MOTOR_DM_MODE_MULTI_TORQUE, ///< 多电机扭矩模式
+    MOTOR_DM_MODE_MIT, ///< MIT模式
+    MOTOR_DM_MODE_POSITION_SPEED, ///< 位置-速度模式 (位置模式)
+    MOTOR_DM_MODE_SPEED, ///< 速度模式
 } motor_dm_mode_t;
-
-typedef struct motor_dm_config_param {
-    float position_max;             // 位置最大值，单位rad
-    float velocity_max;             // 速度最大值，单位rad/s
-    float torque_max;             // 扭矩最大值，单位nm
-    motor_dm_control_mode_t mode; // 控制模式
-} motor_dm_config_parameters_t;
 
 /**
  * @brief 达妙电机寄存器读接口

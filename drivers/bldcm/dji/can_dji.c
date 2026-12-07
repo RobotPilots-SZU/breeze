@@ -271,11 +271,16 @@ static int motor_dji_can_register_motor(const struct device *dev)
                                         motor_dji_can_tx_fillbuffer_handler, (void *)dev);
     if (tx_ret < 0) {
 #if defined(CONFIG_CAN_RX_MANAGER)
-        (void)can_rx_manager_unregister(config->rx_mgr, rx_ret);
+        int rollback_ret = can_rx_manager_unregister(config->rx_mgr, rx_ret);
+        if (rollback_ret < 0) {
+            LOG_ERR("RX registration rollback failed: %d", rollback_ret);
+        }
 #endif
         return tx_ret;
     }
 #endif
+    ARG_UNUSED(config);
+    ARG_UNUSED(data);
     return 0;
 }
 
@@ -339,8 +344,6 @@ static void motor_dji_get_status(const struct device *dev, motor_status_t *statu
 }
 
 static const motor_driver_api_t motor_dji_can_api = {
-    .motor_register = motor_dji_can_register_motor,
-    .change_tx_freq = NULL,
     .set_torque_current = motor_dji_can_control,
     .is_online = motor_dji_can_get_heartbeat_status,
     .get_rx_data = motor_dji_can_get_rxdata,
@@ -395,6 +398,11 @@ static int motor_dji_can_init(const struct device *dev)
     data->last_encoder = 0;
     data->accumulated_angle = 0.0f;
 
+    int ret = motor_dji_can_register_motor(dev);
+    if (ret < 0) {
+        return ret;
+    }
+
 #if defined(CONFIG_BLDCM_HEARTBEAT_AUTOCHECK)
     data->dev_self = dev;
     k_work_init_delayable(&data->hb_work, motor_dji_hb_work_handler);
@@ -419,6 +427,8 @@ static int motor_dji_can_init(const struct device *dev)
       ((MOTOR_DJI_TYPE(inst) == MOTOR_DJI_TYPE_M6020) ? 2.223f : 0.0f)))
 
 #define MOTOR_DJI_DEFINE(inst) \
+    IF_ENABLED(CONFIG_CAN_RX_MANAGER, (BUILD_ASSERT(CONFIG_BLDCM_INIT_PRIORITY > CONFIG_CAN_RX_MANAGER_INIT_PRIORITY, "RX manager must initialize first");)) \
+    IF_ENABLED(CONFIG_CAN_TX_MANAGER, (BUILD_ASSERT(CONFIG_BLDCM_INIT_PRIORITY > CONFIG_CAN_TX_MANAGER_INIT_PRIORITY, "TX manager must initialize first");)) \
     BUILD_ASSERT(DT_INST_PROP(inst, encoder_cpr) > 0 && DT_INST_PROP(inst, encoder_cpr) <= UINT16_MAX, "Invalid encoder CPR"); \
     BUILD_ASSERT(DT_INST_PROP(inst, gear_ratio) > 0 && DT_INST_PROP(inst, gear_ratio) <= UINT8_MAX, "Invalid gear ratio"); \
     BUILD_ASSERT(DT_INST_PROP(inst, rx_id) >= 0 && DT_INST_PROP(inst, rx_id) <= CAN_STD_ID_MASK, "Invalid RX ID"); \
@@ -428,7 +438,8 @@ static int motor_dji_can_init(const struct device *dev)
         .common = { \
             .encoder_cpr = (uint16_t)DT_INST_PROP(inst, encoder_cpr), \
             .gear_ratio = (uint8_t)DT_INST_PROP(inst, gear_ratio), \
-            .speed_min = -32768.0f, .speed_max = 32767.0f, \
+            .speed_min = (float)INT16_MIN / DT_INST_PROP(inst, gear_ratio), \
+            .speed_max = (float)INT16_MAX / DT_INST_PROP(inst, gear_ratio), \
             .torque_min = -MOTOR_DJI_TORQUE_MAX(inst) * (float)DT_INST_PROP(inst, gear_ratio), \
             .torque_max = MOTOR_DJI_TORQUE_MAX(inst) * (float)DT_INST_PROP(inst, gear_ratio), \
         }, \

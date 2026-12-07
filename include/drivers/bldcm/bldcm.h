@@ -15,7 +15,6 @@ extern "C"
     typedef struct motor_heartbeat_status
     {
         uint64_t heartbeat_timestamp; // 心跳时间戳，单位 ms（系统运行时间）
-        // uint64_t probe_tick;     // 心跳探测时间戳
         bool is_alive;           // 心跳状态
     } motor_heartbeat_status_t;
 
@@ -93,6 +92,11 @@ extern "C"
         MOTOR_CAP_POSITION = 1u << 2,
     } motor_capability_mask_t;
 
+    typedef enum motor_angle_reference {
+        MOTOR_ANGLE_FROM_FIRST_SAMPLE, // 首帧为零；离线期间的位移不计入
+        MOTOR_ANGLE_DEVICE_ZERO,       // 相对于设备自身的零点
+    } motor_angle_reference_t;
+
     typedef struct motor_config
     {
         uint16_t encoder_cpr; // 电机转子每圈编码器计数
@@ -103,6 +107,7 @@ extern "C"
         float speed_max; // 输出轴转速，rpm
         float torque_min; // 输出轴扭矩，N·m
         float torque_max; // 输出轴扭矩，N·m
+        motor_angle_reference_t angle_reference; // get_report().angle 的零点
     } motor_config_t;
 
     typedef enum motor_report_valid_mask
@@ -130,7 +135,7 @@ extern "C"
         bool rx_error;
         int last_error;
         int control_error;
-        uint32_t feedback_valid_mask;
+        uint32_t feedback_valid_mask; // MOTOR_REPORT_VALID_*，与通用反馈字段一致
         uint32_t rx_error_count;
         uint32_t tx_error_count;
     } motor_status_t;
@@ -153,16 +158,7 @@ extern "C"
         uint8_t tx_data[8];
         motor_rx_data_t rx_data;
         motor_heartbeat_status_t heartbeat_status;
-        void *interface_ptr;                            // 指向具体接口的指针
     } motor_data_t;
-
-    /**
-     * @typedef motor_api_register
-     * @brief Callback API for register a motor device.
-     *
-     */
-    typedef int (*motor_api_register)(const struct device *dev);
-
 
     /**
      * @typedef motor_api_get_rx_data
@@ -179,8 +175,6 @@ extern "C"
      *
      */
     typedef int (*motor_api_is_online)(const struct device *dev);
-
-    typedef int (*motor_api_change_tx_freq)(const struct device *dev, uint16_t new_freq);
 
     typedef int (*motor_api_clear_error)(const struct device *dev);
 
@@ -201,9 +195,7 @@ extern "C"
     typedef struct dm_special_api dm_special_api_t;
     typedef struct motor_driver_api_t
     {
-        motor_api_register motor_register;
         motor_api_get_rx_data get_rx_data;
-        motor_api_change_tx_freq change_tx_freq;
         motor_api_is_online is_online;
         motor_api_set_torque_current set_torque_current;
         motor_api_clear_error clear_error;
@@ -222,15 +214,6 @@ extern "C"
             const dm_special_api_t *dm_api;
         };
     } motor_driver_api_t;
-
-    static inline int motor_register(const struct device *dev)
-    {
-        const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if(!api || api->motor_register == NULL) {
-            return -ENOSYS;
-        }
-        return api->motor_register(dev);
-    }
 
     static inline int motor_is_online(const struct device *dev)
     {
@@ -260,15 +243,6 @@ extern "C"
             return -ENOSYS;
         }
         return api->set_torque_current(dev, bus_current);
-    }
-
-    static inline int motor_change_tx_freq(const struct device *dev, uint16_t new_freq)
-    {
-        const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if(!api || api->change_tx_freq == NULL) {
-            return -ENOSYS;
-        }
-        return api->change_tx_freq(dev, new_freq);
     }
 
     static inline int motor_clear_error(const struct device *dev)
@@ -388,6 +362,12 @@ extern "C"
         status->rx_error_count = 0U;
         status->tx_error_count = 0U;
         api->get_status(dev, status);
+        motor_report_t report;
+        if (status->online) {
+            motor_get_report(dev, &report);
+        }
+        status->feedback_valid_mask = status->online ? report.valid_mask : 0U;
+        status->feedback_valid = status->feedback_valid_mask != 0U;
     }
 
 

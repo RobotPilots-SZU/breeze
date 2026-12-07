@@ -72,6 +72,7 @@
         label = "arm_joint1";
         encoder-cpr = <65535>;
         gear-ratio = <6>;
+        torque-per-current-unit-micro-nm = <500>; // Example only: calibrate for the motor and controller.
         tx-freq = <1000>;
         control-mode = "multi_torque";
     };

@@ -93,8 +93,8 @@ typedef enum {
 } motor_lk_type_t;
 
 typedef enum {
-	MOTOR_LK_MODE_MULTI_TORQUE,
-	MOTOR_LK_MODE_SINGLE_CONTROL,
+	MOTOR_LK_MODE_MULTI_TORQUE, ///< 多电机扭矩
+	MOTOR_LK_MODE_SINGLE_CONTROL, ///< 单电机控制
 } motor_lk_control_mode_t;
 
 typedef struct motor_lk_config_t {
@@ -104,6 +104,7 @@ typedef struct motor_lk_config_t {
 	motor_lk_type_t motor_type;
 	const char *motor_label;
 	motor_lk_control_mode_t control_mode;
+	float torque_per_current_unit; /* Motor-shaft N·m per protocol current unit. */
 	const struct device *can_dev;
 #if defined(CONFIG_CAN_RX_MANAGER)
 	const struct device *rx_mgr; // 可选：接收管理器
@@ -1037,7 +1038,8 @@ static inline int motor_lk_single_multi_turn_position_control_1(const struct dev
     }
 
     uint8_t gear_ratio = config->common.gear_ratio;
-    int32_t angle_control = (int32_t)(100 * target_angle * gear_ratio); // 乘上减速比，得到电机输出轴需要达到的角度值
+    double rotor_centidegrees = 100.0 * target_angle * gear_ratio;
+    int32_t angle_control = (int32_t)CLAMP(rotor_centidegrees, (double)INT32_MIN, (double)INT32_MAX);
 
     key = k_spin_lock(&data->lock);
     memset(data->motor_data.tx_data, 0, 8); // 先清零，避免之前的控制命令对这次控制造成影响

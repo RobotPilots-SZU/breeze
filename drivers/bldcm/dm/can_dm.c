@@ -4,7 +4,9 @@
  * author: Sassinak
  */
 
-#include "zephyr/logging/log.h"
+#include "drivers/bldcm/bldcm.h"
+#include <drivers/bldcm/bldcm_dm.h>
+#include <zephyr/logging/log.h>
 #undef DT_DRV_COMPAT
 #define DT_DRV_COMPAT rp_dm_can_motor
 
@@ -210,15 +212,6 @@ static int motor_dm_can_get_heartbeat_status(const struct device *dev)
     return motor_dm_update_heartbeat_status(dev);
 }
 
-/**
- * @brief 暴露给中间件获取电机数据的接口，Atention!!!!!:
- *        这里直接返回了 Rx_data 的指针，上层不可更改
- *        此外因为大部分mcu都是单核的，主线程和中断不会并发执行，所以是安全的
- *        如果在多核平台上使用，请自行加锁保护！！！！！或者改成双缓冲及快照
- *
- * @param dev
- * @return const motor_rx_data_t*
- */
 static int motor_dm_can_get_rxdata(const struct device *dev, motor_rx_data_t *rx)
 {
     motor_dm_data_t *data = dev->data;
@@ -237,9 +230,9 @@ static const motor_config_t *motor_dm_get_config(const struct device *dev)
 static uint32_t motor_dm_get_capabilities(const struct device *dev)
 {
 	const motor_dm_config_t *config = (const motor_dm_config_t *)dev->config;
-	// FIXME: 需要在capability处定义好, 这里根据模式判断cap似乎不太合理, 或许需要返回所有支持cap
 	switch (config->control_mode) {
 	case MOTOR_DM_MODE_MIT:
+		// MIT 模式对于通用api只认为能发扭矩. 如果需要使用位控/速控, 直接走dm特化api.
 		return MOTOR_CAP_TORQUE;
 	case MOTOR_DM_MODE_POSITION_SPEED:
 		return MOTOR_CAP_POSITION;
@@ -268,6 +261,7 @@ static int motor_dm_set_speed(const struct device *dev, float speed)
 	const motor_dm_config_t *config = (const motor_dm_config_t *)dev->config;
 	__ASSERT(isfinite(speed), "Invalid speed");
 	const float motor_speed = speed * (float)config->common.gear_ratio * 0.10471975512F;
+	// FIXME: mit模式也可以通过速度进行控制
 	if (config->control_mode == MOTOR_DM_MODE_SPEED) {
 		motor_dm_velocity_control(dev, CLAMP(motor_speed, config->parameter_limits.velocity_min, config->parameter_limits.velocity_max));
 		return 0;
@@ -282,6 +276,7 @@ static int motor_dm_set_position(const struct device *dev, float output_position
 	/* output_position is in degrees; motor_position is in radians. */
 	const float motor_position = output_position * (float)config->common.gear_ratio * 0.01745329252F;
 	const float position = CLAMP(motor_position, config->parameter_limits.position_min, config->parameter_limits.position_max);
+	// FIXME: mit模式也可以通过位置进行控制
 	if (config->control_mode == MOTOR_DM_MODE_POSITION_SPEED) {
 		motor_dm_position_velocity_control(dev, position, config->parameter_limits.velocity_max);
 		return 0;
@@ -333,10 +328,8 @@ const dm_special_api_t motor_dm_can_special_api = {
 
 
 const motor_driver_api_t motor_dm_can_api = {
-	.motor_register = NULL,
     .is_online = motor_dm_can_get_heartbeat_status,
 	.set_torque_current = NULL,
-	.change_tx_freq = NULL,
     .get_rx_data = motor_dm_can_get_rxdata,
 	.clear_error = motor_dm_clear_error,
 	.disable = motor_dm_disable,
@@ -397,6 +390,15 @@ static int motor_dm_can_init(const struct device *dev)
 	}
 #endif
 
+	// 大喵电机需要使能才能用
+	motor_dm_enable(dev);
+
+	// 发0防止初始化就开转. TODO: 确认电机行为, 是否需要发送第一次
+	if(config->control_mode == MOTOR_DM_MODE_MIT)
+	{
+		motor_dm_set_torque(dev, 0);
+	}
+
 	return 0;
 }
 
@@ -426,6 +428,7 @@ static int motor_dm_can_init(const struct device *dev)
 		.common = {                                                                             \
 			.encoder_cpr = (uint16_t)DT_INST_PROP(inst, encoder_cpr), \
 			.gear_ratio = (uint8_t)DT_INST_PROP(inst, gear_ratio),                              \
+			.angle_reference = MOTOR_ANGLE_DEVICE_ZERO, \
 			.position_min = -(float)(int32_t)DT_INST_PROP(inst, position_limit) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / (float)DT_INST_PROP(inst, gear_ratio), \
 			.position_max = (float)(int32_t)DT_INST_PROP(inst, position_limit) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / (float)DT_INST_PROP(inst, gear_ratio), \
 			.speed_min = -(float)(int32_t)DT_INST_PROP(inst, velocity_limit) / MOTOR_DM_LIMIT_SCALE * 9.549296586F / (float)DT_INST_PROP(inst, gear_ratio), \
