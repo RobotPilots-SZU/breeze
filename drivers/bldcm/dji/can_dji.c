@@ -18,6 +18,7 @@
 
 static int motor_dji_update_heartbeat_status(const struct device *dev);
 
+/** @brief 按最短跨圈差累计输出轴角度，要求相邻样本间转子位移不超过半圈。 */
 static void motor_dji_update_angle(const motor_dji_config_t *config, motor_dji_data_t *data)
 {
 	const motor_rx_data_t *rx = &data->motor_data.rx_data;
@@ -49,13 +50,12 @@ static void motor_dji_hb_work_handler(struct k_work *work)
 #endif
 
 
-/**
- * @brief CAN 接收回调函数，在注册电机之后将会自动开始接收对应 ID 的 CAN 帧
- *
- * @param frame
- * @param user_data
- */
 #if defined(CONFIG_CAN_RX_MANAGER)
+/**
+ * @brief 校验反馈并更新角度和心跳，首次反馈或重连时重建编码器基准。
+ * @param frame 接收管理器按反馈 ID 分发的 CAN 帧。
+ * @param user_data 对应的 DJI 电机设备。
+ */
 static void motor_dji_can_rx_handler(const struct can_frame *frame, void *user_data)
 {
     const struct device *motor_dev = (const struct device *)user_data;
@@ -111,13 +111,13 @@ static void motor_dji_can_rx_handler(const struct can_frame *frame, void *user_d
 #endif
 
 
-/**
- * @brief
- * @param frame
- * @param user_data
- * @return int
- */
 #if defined(CONFIG_CAN_TX_MANAGER)
+/**
+ * @brief 将大端电流给定填入共享控制帧的对应两字节槽位。
+ * @param[in,out] frame 发送管理器正在组装的 8 字节控制帧。
+ * @param user_data 对应的 DJI 电机设备。
+ * @return 0。
+ */
 static int motor_dji_can_tx_fillbuffer_handler(struct can_frame *frame, void *user_data)
 {
     const struct device *motor = (const struct device *)user_data; // 还原 motor 指针
@@ -125,7 +125,8 @@ static int motor_dji_can_tx_fillbuffer_handler(struct can_frame *frame, void *us
     const motor_dji_config_t *config = (const motor_dji_config_t *)motor->config;
     frame->dlc = 8;
     frame->flags = 0;
-    int idx = 2 * (((config->rx_id & 0x0f) - 1) % 4);
+    const uint16_t rx_base = config->motor_type == MOTOR_DJI_TYPE_M6020 ? 0x204 : 0x200;
+    const unsigned int idx = 2U * ((config->rx_id - rx_base - 1U) % 4U);
     k_spinlock_key_t key = k_spin_lock(&data->lock);
     memcpy(&frame->data[idx], &data->motor_data.tx_data[0], 2);
     k_spin_unlock(&data->lock, key);
@@ -134,11 +135,10 @@ static int motor_dji_can_tx_fillbuffer_handler(struct can_frame *frame, void *us
 #endif
 
 /**
- * @brief 暴露给上层的电机控制接口函数，负责将 bus_current 值序列化到 Tx_data 里，电机发送报文的协议就在这里体现了。
- *
- * @param dev
- * @param bus_current
- * @return int
+ * @brief 缓存电流给定，供发送管理器组帧。
+ * @param dev DJI 电机设备。
+ * @param bus_current 协议原始转矩电流给定值。
+ * @return 0；调用者负责限制给定值范围。
  */
 static int motor_dji_can_control(const struct device *dev, int16_t bus_current)
 {
@@ -162,6 +162,7 @@ static uint32_t motor_dji_get_capabilities(const struct device *dev)
     return MOTOR_CAP_TORQUE;
 }
 
+/** @brief 用驱动的线性模型将输出轴扭矩（N·m）换算为协议电流给定。 */
 static float motor_dji_torque_to_current(const motor_dji_config_t *config, float torque)
 {
     switch (config->motor_type) {
@@ -180,6 +181,7 @@ static float motor_dji_torque_to_current(const motor_dji_config_t *config, float
     }
 }
 
+/** @brief 用线性模型估算输出轴扭矩（N·m）。C610 反馈字段比例未见于手册。 */
 static float motor_dji_current_to_torque(const motor_dji_config_t *config, int16_t bus_current)
 {
 	switch (config->motor_type) {
@@ -190,6 +192,7 @@ static float motor_dji_current_to_torque(const motor_dji_config_t *config, int16
 	}
 }
 
+/** @brief 返回各电调在电流控制模式下规定的给定幅值上限。 */
 static inline float motor_dji_current_limit(const motor_dji_config_t* config)
 {
 	switch (config->motor_type){
@@ -202,6 +205,7 @@ static inline float motor_dji_current_limit(const motor_dji_config_t* config)
 	}	
 }
 
+/** @brief 限幅并缓存输出轴扭矩（N·m）对应的电流给定。 */
 static int motor_dji_set_torque(const struct device *dev, float torque)
 {
     const motor_dji_config_t *config = (const motor_dji_config_t *)dev->config;
@@ -216,11 +220,9 @@ static int motor_dji_set_torque(const struct device *dev, float torque)
 
 
 /**
- * @brief dji motor 心跳状态更新函数，供应用层/中间件调用以获取最新心跳状态.
- *        这个函数既可以在应用层创建线程调用，也可以启动自动检测（CONFIG_MOTOR_DJI_HEARTBEAT_AUTOCHECK）
- *
- * @param dev
- * @return int
+ * @brief 检查反馈超时，离线时使反馈缓存失效。
+ * @param dev DJI 电机设备。
+ * @return 在线为 1，离线为 0。
  */
 static int motor_dji_update_heartbeat_status(const struct device *dev)
 {
@@ -243,10 +245,9 @@ static int motor_dji_update_heartbeat_status(const struct device *dev)
 }
 
 /**
- * @brief 单电机注册接口，通过 motor_id 识别电机实例，配置了can的接收过滤器
- *
- * @param dev
- * @return int
+ * @brief 按反馈 ID 注册 RX 过滤器，并注册共享控制帧的 TX 回调。
+ * @param dev DJI 电机设备。
+ * @return 成功为 0，失败为负错误码。
  */
 static int motor_dji_can_register_motor(const struct device *dev)
 {
@@ -284,6 +285,7 @@ static int motor_dji_can_register_motor(const struct device *dev)
     return 0;
 }
 
+/** @brief 在锁内复制原始反馈快照到调用者提供的缓冲区。 */
 static int motor_dji_can_get_rxdata(const struct device *dev, motor_rx_data_t *rx)
 {
     motor_dji_data_t *data = dev->data;
@@ -297,14 +299,15 @@ static int motor_dji_can_get_rxdata(const struct device *dev, motor_rx_data_t *r
 /**
  * @brief 获取电机心跳状态接口，供应用层/中间件调用
  *
- * @param dev
- * @return int 1: alive, 0: not alive, <0: error code
+ * @param dev DJI 电机设备。
+ * @return 在线为 1，离线为 0。
  */
 static int motor_dji_can_get_heartbeat_status(const struct device *dev)
 {
     return motor_dji_update_heartbeat_status(dev);
 }
 
+/** @brief 报告输出轴角度（°）、转速（rpm）、估算扭矩（N·m）和有效的温度（°C）。 */
 static void motor_dji_get_report(const struct device *dev, motor_report_t *report)
 {
     motor_dji_data_t *data = (motor_dji_data_t *)dev->data;
@@ -361,10 +364,9 @@ static const motor_driver_api_t motor_dji_can_api = {
 };
 
 /**
- * @brief dji电机实例的初始化
- *
- * @param dev
- * @return int
+ * @brief 校验电流模式的收发 ID，启动 CAN 并注册收发回调。
+ * @param dev DJI 电机设备。
+ * @return 成功为 0，失败为负错误码。
  */
 static int motor_dji_can_init(const struct device *dev)
 {
@@ -374,9 +376,14 @@ static int motor_dji_can_init(const struct device *dev)
     __ASSERT(device_is_ready(config->can_dev), "CAN device not ready");
     __ASSERT(config->common.encoder_cpr > 0 && config->common.gear_ratio > 0,
              "Invalid encoder CPR or gear ratio");
-    __ASSERT(config->rx_id <= CAN_STD_ID_MASK && config->tx_id <= CAN_STD_ID_MASK &&
-             (config->rx_id & 0x0f) >= 1 && (config->rx_id & 0x0f) <= 8,
-             "Invalid CAN ID");
+    const bool gm6020 = config->motor_type == MOTOR_DJI_TYPE_M6020;
+    const uint16_t first_rx = gm6020 ? 0x205 : 0x201;
+    const uint16_t last_rx = gm6020 ? 0x20B : 0x208;
+    const uint16_t expected_tx = config->rx_id < first_rx + 4U
+        ? (gm6020 ? 0x1FE : 0x200) : (gm6020 ? 0x2FE : 0x1FF);
+    if (config->rx_id < first_rx || config->rx_id > last_rx || config->tx_id != expected_tx) {
+        return -EINVAL;
+    }
 
 	// 电机初始化失败在场上是可能出现的异常情况, 必须让应用层处理, 不应该断言跑死.
 

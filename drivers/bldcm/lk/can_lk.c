@@ -18,6 +18,7 @@
 
 static bool motor_lk_update_heartbeat_status(const struct device *dev);
 
+/** @brief 按最短跨圈差累计输出轴角度，要求相邻样本间电机位移不超过半圈。 */
 static void motor_lk_update_angle(const motor_lk_config_t *config, motor_lk_data_t *data)
 {
 	const motor_rx_data_t *rx = &data->motor_data.rx_data;
@@ -34,11 +35,8 @@ static void motor_lk_update_angle(const motor_lk_config_t *config, motor_lk_data
 	data->last_encoder = encoder;
 }
 
-/**
- * @brief 心跳自动检测工作处理函数
- *
- */
 #if defined(CONFIG_BLDCM_HEARTBEAT_AUTOCHECK)
+/** @brief 检查反馈超时并重新安排下一次检查。 */
 static void motor_lk_hb_work_handler(struct k_work *work)
 {
 	struct k_work_delayable *dwork =
@@ -55,7 +53,29 @@ static void motor_lk_hb_work_handler(struct k_work *work)
 #endif
 
 #if defined(CONFIG_CAN_RX_MANAGER)
-// 修正回调类型，参数加const
+/** @brief 判断回复命令字是否与节点配置的广播帧类型匹配。 */
+static bool motor_lk_broadcast_reply_matches(const motor_lk_config_t *config, uint8_t command)
+{
+	switch (config->tx_id) {
+	case TORQUE_CONTROL:
+		return command == CLOSED_LOOP_CONTROL ||
+		       (config->motor_type == MOTOR_LK_TYPE_MS && command == OPEN_LOOP_CONTROL);
+	case SPEED_CONTROL:
+		return command == CLOSED_SPEED_CONTROL;
+	case POSITION_CONTROL:
+		return command == MULTI_POSITION_CONTROL1;
+	case MIX_CONTROL:
+		return motor_lk_is_mixed_command(command);
+	default:
+		return false;
+	}
+}
+
+/**
+ * @brief 校验并解析单电机或广播回复，广播回复沿用对应的单电机布局。
+ * @param frame 接收管理器按反馈 ID 分发的 CAN 帧。
+ * @param user_data 对应的瓴控电机设备。
+ */
 static void motor_lk_can_rx_handler(const struct can_frame *frame, void *user_data)
 {
 	const struct device *motor_dev = (const struct device *)user_data;
@@ -68,9 +88,13 @@ static void motor_lk_can_rx_handler(const struct can_frame *frame, void *user_da
 		 * Other frames cannot be parsed; ignoring them avoids flooding logs on a shared bus. */
 		return;
 	}
-	bool encoder_frame = config->control_mode == MOTOR_LK_MODE_MULTI_TORQUE ||
-	     frame->data[0] == READ_MOTOR_STATE2 || frame->data[0] == OPEN_LOOP_CONTROL ||
-	     (frame->data[0] >= CLOSED_LOOP_CONTROL && frame->data[0] <= INCRE_POSITION_CONTROL2);
+	const uint8_t command = frame->data[0];
+	if (config->control_mode == MOTOR_LK_MODE_MULTI_TORQUE &&
+	    !motor_lk_broadcast_reply_matches(config, command)) {
+		return;
+	}
+	bool encoder_frame = command == READ_MOTOR_STATE2 ||
+		(command >= OPEN_LOOP_CONTROL && command <= INCRE_POSITION_CONTROL2);
 	if (encoder_frame &&
 	    ((uint16_t)frame->data[6] | ((uint16_t)frame->data[7] << 8)) >= config->common.encoder_cpr)
 	{
@@ -84,55 +108,56 @@ static void motor_lk_can_rx_handler(const struct can_frame *frame, void *user_da
 		now - data->motor_data.heartbeat_status.heartbeat_timestamp <=
 			CONFIG_BLDCM_HEARTBEAT_OFFLINE_TIMEOUT_MS;
 	int ret = 0;
-	if (config->control_mode == MOTOR_LK_MODE_MULTI_TORQUE) {
-		ret = motor_lk_multicontrol_iq(data, frame);
-	} else {
+	if (config->control_mode == MOTOR_LK_MODE_SINGLE_CONTROL) {
 		__ASSERT(data->single_data != NULL, "Missing LK single-motor data");
-		switch (frame->data[0]) {
-		case READ_MOTOR_STATE1:
-		case CLEAR_MOTOR_ERROR:
-			motor_lk_read_state_1(data, frame);
-			break;
-		case READ_MOTOR_STATE2:
-		case OPEN_LOOP_CONTROL:
-		case CLOSED_LOOP_CONTROL:
-		case CLOSED_SPEED_CONTROL:
-		case MULTI_POSITION_CONTROL1:
-		case MULTI_POSITION_CONTROL2:
-		case SINGLE_POSITION_CONTROL1:
-		case SINGLE_POSITION_CONTROL2:
-		case INCRE_POSITION_CONTROL1:
-		case INCRE_POSITION_CONTROL2:
-			motor_lk_read_state_2(data, frame, config);
-			break;
-		case READ_MOTOR_STATE3:
-			ret = motor_lk_read_state_3(data, frame, config);
-			break;
-		case READ_BRAKE_STATE:
-			motor_lk_read_brake_state(data, frame);
-			break;
-		case READ_CONTROL_PARAM:
-			ret = motor_lk_read_control_parameter(data, frame);
-			break;
-		case READ_ENCODER:
-			motor_lk_read_encoder(data, frame);
-			break;
-		case READ_MULTI_ENCODER:
-			motor_lk_read_multi_turn_encoder(data, frame);
-			break;
-		case READ_SINGLE_ENCODER:
-			motor_lk_read_single_turn_encoder(data, frame);
-			break;
-		case SET_ENCODER_ZERO:
-			motor_lk_set_encoder_zero(data, frame);
-			break;
-		case SET_ENCODER_SELF:
-			/* The acknowledgement only echoes the command; there is no new data. */
-			break;
-		default:
-			ret = -EINVAL;
-			break;
-		}
+	}
+	switch (command) {
+	case READ_MOTOR_STATE1:
+	case CLEAR_MOTOR_ERROR:
+		motor_lk_read_state_1(data, frame);
+		break;
+	case READ_MOTOR_STATE2:
+	case OPEN_LOOP_CONTROL:
+	case CLOSED_LOOP_CONTROL:
+	case CLOSED_SPEED_CONTROL:
+	case MULTI_POSITION_CONTROL1:
+	case MULTI_POSITION_CONTROL2:
+	case SINGLE_POSITION_CONTROL1:
+	case SINGLE_POSITION_CONTROL2:
+	case INCRE_POSITION_CONTROL1:
+	case INCRE_POSITION_CONTROL2:
+		motor_lk_read_state_2(data, frame, config);
+		break;
+	case READ_MOTOR_STATE3:
+		ret = motor_lk_read_state_3(data, frame, config);
+		break;
+	case READ_BRAKE_STATE:
+		motor_lk_read_brake_state(data, frame);
+		break;
+	case READ_CONTROL_PARAM:
+		ret = motor_lk_read_control_parameter(data, frame);
+		break;
+	case READ_ENCODER:
+		motor_lk_read_encoder(data, frame);
+		break;
+	case READ_MULTI_ENCODER:
+		motor_lk_read_multi_turn_encoder(data, frame);
+		break;
+	case READ_SINGLE_ENCODER:
+		motor_lk_read_single_turn_encoder(data, frame);
+		break;
+	case SET_ENCODER_ZERO:
+		motor_lk_set_encoder_zero(data, frame);
+		break;
+	case SET_ENCODER_SELF:
+	case DISABLE_MOTOR:
+	case ENABLE_MOTOR:
+	case STOP_MOTOR:
+		/* These replies echo the command without telemetry. */
+		break;
+	default:
+		ret = -EINVAL;
+		break;
 	}
 	if (ret != 0)
 	{
@@ -157,6 +182,7 @@ static void motor_lk_can_rx_handler(const struct can_frame *frame, void *user_da
 #endif
 
 #if defined(CONFIG_CAN_TX_MANAGER)
+/** @brief 复制单电机载荷，或填入共享广播帧中对应节点的两字节槽位。 */
 static int motor_lk_can_tx_fillbuffer_handler(struct can_frame *frame, void *user_data)
 {
 	const struct device *motor_dev = (const struct device *)user_data;
@@ -172,9 +198,7 @@ static int motor_lk_can_tx_fillbuffer_handler(struct can_frame *frame, void *use
 			k_spinlock_key_t key = k_spin_lock(&data->lock);
 			frame->dlc = 8;
 			frame->flags = 0;
-			int diff = config->rx_id & 0x0F;
-			int off = (diff > 4) ? (diff - 4) : diff;
-			int idx = 2 * (off - 1);
+			const unsigned int idx = 2U * (config->rx_id - 0x141U);
 			memcpy(&frame->data[idx], &data->motor_data.tx_data[0], 2);
 			k_spin_unlock(&data->lock, key);
 			return 0;
@@ -194,10 +218,9 @@ static int motor_lk_can_tx_fillbuffer_handler(struct can_frame *frame, void *use
 }
 #endif
 /**
- * @brief 单电机注册接口，通过 motor_id 识别电机实例，配置了can的接收过滤器
- *
- * @param dev
- * @return int
+ * @brief 按配置的接收 ID 注册过滤器，按发送 ID 注册控制帧填充回调。
+ * @param dev 瓴控电机设备。
+ * @return 成功为 0，失败为负错误码。
  */
 static int motor_lk_can_register_motor(const struct device *dev)
 {
@@ -235,18 +258,14 @@ static int motor_lk_can_register_motor(const struct device *dev)
 }
 
 /**
- * @brief 瓴控电机的心跳探测函数，只有在单电机控制模式下，主动发送心跳帧更新探测时间戳
- * 	  		在多电机控制模式下，直接等待接收回调更新心跳时间戳即可
- *
- * @param dev
+ * @brief 在单电机模式下请求状态 2（0x9C），有效回复到达后才刷新心跳。
+ * @param dev 瓴控电机设备。
+ * @return CAN 发送结果，广播模式返回 -ENOTSUP。
  */
 int motor_lk_can_heartbeat_probe(const struct device *dev)
 {
 	const motor_lk_config_t *config = motor_lk_config(dev);
 
-	// uint64_t now_probe_tick = (uint64_t)k_uptime_get();
-
-	// 当处于单电机的控制模式下，发送读取电机状态1
 	if(config->control_mode != MOTOR_LK_MODE_MULTI_TORQUE)
 	{
 		struct can_frame hb_frame = {
@@ -254,7 +273,7 @@ int motor_lk_can_heartbeat_probe(const struct device *dev)
 			.flags = 0,
 			.id = config->tx_id,
 		};
-		hb_frame.data[0] = 0x9c;
+		hb_frame.data[0] = READ_MOTOR_STATE2;
 		return can_send(config->can_dev, &hb_frame, K_MSEC(20), NULL, NULL);
 	}
 	/* Multi-motor one-shot probing requires a merged frame, which the TX manager
@@ -263,10 +282,9 @@ int motor_lk_can_heartbeat_probe(const struct device *dev)
 }
 
 /**
- * @brief 瓴控电机的心跳状态更新函数，供应用层/中间件调用以获取最新心跳状态.
- * 			注意，probe_tick的值可能是在心跳主动探测时更新，也可能是在发送填充中更新
+ * @brief 检查有效回复是否超时，超时后使原始反馈缓存失效。
  *
- * @param dev
+ * @param dev 瓴控电机设备。
  * @return Whether the motor is online.
  */
 static bool motor_lk_update_heartbeat_status(const struct device *dev)
@@ -289,8 +307,8 @@ static bool motor_lk_update_heartbeat_status(const struct device *dev)
 /**
  * @brief 获取电机心跳状态接口，供应用层/中间件调用
  *
- * @param dev
- * @return int 1: alive, 0: not alive, <0: error code
+ * @param dev 瓴控电机设备。
+ * @return 在线为 1，离线为 0。
  */
 static int motor_lk_can_get_heartbeat_status(const struct device *dev)
 {
@@ -299,13 +317,10 @@ static int motor_lk_can_get_heartbeat_status(const struct device *dev)
 
 
 /**
- * @brief 暴露给中间件获取电机数据的接口，Atention!!!!!:
- *        这里直接返回了 Rx_data 的指针，上层不可更改
- *        此外因为大部分mcu都是单核的，主线程和中断不会并发执行，所以是安全的
- *        如果在多核平台上使用，请自行加锁保护！！！！！或者改成双缓冲及快照
- *
- * @param dev
- * @return const motor_rx_data_t*
+ * @brief 在锁内复制最近的原始反馈快照。
+ * @param dev 瓴控电机设备。
+ * @param[out] rx 调用者提供的快照缓冲区。
+ * @return 0。字段可用性由快照的有效位指示。
  */
 static int motor_lk_can_get_rxdata(const struct device *dev, motor_rx_data_t *rx)
 {
@@ -329,11 +344,13 @@ static uint32_t motor_lk_get_capabilities(const struct device *dev)
 	    config->motor_type != MOTOR_LK_TYPE_MH) {
 		return 0U;
 	}
-	return config->control_mode == MOTOR_LK_MODE_SINGLE_CONTROL
-		       ? MOTOR_CAP_SPEED | MOTOR_CAP_POSITION
-		       : MOTOR_CAP_TORQUE;
+	if (config->control_mode == MOTOR_LK_MODE_SINGLE_CONTROL) {
+		return MOTOR_CAP_SPEED | MOTOR_CAP_POSITION;
+	}
+	return config->tx_id == TORQUE_CONTROL ? MOTOR_CAP_TORQUE : 0U;
 }
 
+/** @brief 将输出轴扭矩（N·m）转换为广播电流给定，使用设备树配置的换算系数。 */
 static int motor_lk_set_torque(const struct device *dev, float torque)
 {
 	const motor_lk_config_t *config = dev->config;
@@ -347,6 +364,7 @@ static int motor_lk_set_torque(const struct device *dev, float torque)
 	return motor_lk_multi_torque_control(dev, (int16_t)lroundf(CLAMP(current, -limit, limit)));
 }
 
+/** @brief 将输出轴速度（rpm）换算为单电机速度给定（°/s）。 */
 static int motor_lk_set_speed(const struct device *dev, float speed)
 {
 	const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
@@ -358,6 +376,7 @@ static int motor_lk_set_speed(const struct device *dev, float speed)
 	return motor_lk_single_speed_control(dev, CLAMP(target_speed, -32768.0F, 32767.0F), 0);
 }
 
+/** @brief 缓存单电机多圈绝对位置给定，入参为输出轴角度（°）。 */
 static int motor_lk_set_position(const struct device *dev, float position)
 {
 	const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
@@ -369,6 +388,7 @@ static int motor_lk_set_position(const struct device *dev, float position)
 	return 0;
 }
 
+/** @brief 报告输出轴角度（°）、转速（rpm）、可换算的扭矩（N·m）和温度（°C）。 */
 static void motor_lk_get_report(const struct device *dev, motor_report_t *report)
 {
 	const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
@@ -433,10 +453,9 @@ const motor_driver_api_t motor_lk_can_api = {
 };
 
 /**
- * @brief lk电机实例的初始化
- *
- * @param dev
- * @return int
+ * @brief 启动 CAN、注册收发回调，并在启用自动心跳检查时安排超时检查。
+ * @param dev 瓴控电机设备。
+ * @return 成功为 0，失败为负错误码。
  */
 static int motor_lk_can_init(const struct device *dev)
 {
@@ -493,7 +512,7 @@ static int motor_lk_can_init(const struct device *dev)
 	BUILD_ASSERT(DT_INST_PROP(inst, tx_id) >= 0 && DT_INST_PROP(inst, tx_id) <= CAN_STD_ID_MASK, "Invalid TX ID"); \
 	BUILD_ASSERT(DT_INST_PROP(inst, tx_freq) >= 0 && DT_INST_PROP(inst, tx_freq) <= UINT16_MAX, "Invalid TX frequency"); \
 	BUILD_ASSERT(MOTOR_LK_TYPE(inst) != MOTOR_LK_TYPE_UNKNOWN, "Invalid motor type"); \
-	BUILD_ASSERT(MOTOR_LK_CONTROL_MODE(inst) != MOTOR_LK_MODE_MULTI_TORQUE || ((DT_INST_PROP(inst, rx_id) & 15) >= 1 && (DT_INST_PROP(inst, rx_id) & 15) <= 8), "Invalid multi-torque RX ID"); \
+	BUILD_ASSERT(MOTOR_LK_CONTROL_MODE(inst) != MOTOR_LK_MODE_MULTI_TORQUE || (DT_INST_PROP(inst, rx_id) >= 0x141 && DT_INST_PROP(inst, rx_id) <= 0x144), "Invalid LK broadcast RX ID"); \
 	static motor_lk_single_data_t motor_lk_single_data_##inst = {                               \
 	};                                                                                         \
 	static const motor_lk_config_t motor_lk_cfg_##inst = {                                   \

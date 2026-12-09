@@ -1,11 +1,13 @@
 #ifndef LK_PROTOCOL_H
 #define LK_PROTOCOL_H
 
+#include <drivers/bldcm/bldcm.h>
 #include <drivers/bldcm/bldcm_lk.h>
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/sys/minmax.h>
+#include <zephyr/sys/byteorder.h>
 #include <zephyr/drivers/can.h>
 #include <string.h>
 
@@ -43,7 +45,7 @@ typedef enum {
 	READ_MULTI_ENCODER = 0x92,
 	READ_SINGLE_ENCODER = 0x94,
 	SET_ENCODER_ZERO = 0x19,
-	SET_ENCODER_SELF = 0x95, // 设置当前位置为任意角度
+	SET_ENCODER_SELF = 0x95, ///< 将当前位置设为零点（RAM，掉电失效）。
 	WRITE_CONTROL_PARAM = 0xC1,
 	CLEAR_MOTOR_ERROR = 0x9B,
 	DISABLE_MOTOR = 0x80,
@@ -67,6 +69,22 @@ typedef enum {
 	POSITION_CONTROL = 0x282,
 	MIX_CONTROL = 0x288,
 } motor_lk_multi_command_t;
+
+/** @brief 判断命令字是否在 V2.35 广播混合命令的支持列表中。 */
+static inline bool motor_lk_is_mixed_command(uint16_t command)
+{
+    switch (command) {
+    case READ_MOTOR_STATE1:
+    case CLEAR_MOTOR_ERROR:
+    case READ_MOTOR_STATE2:
+    case DISABLE_MOTOR:
+    case ENABLE_MOTOR:
+    case STOP_MOTOR:
+        return true;
+    default:
+        return false;
+    }
+}
 
 // 电机控制参数命令
 typedef enum {
@@ -97,10 +115,11 @@ typedef enum {
 	MOTOR_LK_MODE_SINGLE_CONTROL, ///< 单电机控制
 } motor_lk_control_mode_t;
 
+/** @brief 瓴控设备配置，对应单电机协议 V2.36 和广播协议 V2.35。 */
 typedef struct motor_lk_config_t {
 	motor_config_t common;
-	uint16_t tx_id;
-	uint16_t rx_id;
+	uint16_t tx_id; ///< 单电机命令 ID 或广播命令 ID（0x280/0x281/0x282/0x288）。
+	uint16_t rx_id; ///< 反馈帧 ID。广播时为 0x140 + 节点 ID（1～4）。
 	motor_lk_type_t motor_type;
 	const char *motor_label;
 	motor_lk_control_mode_t control_mode;
@@ -114,11 +133,12 @@ typedef struct motor_lk_config_t {
 #endif
 } motor_lk_config_t;
 
+/** @brief 瓴控收发缓存、反馈超时和输出轴角度累计状态。 */
 typedef struct motor_lk_data_t {
 	motor_data_t motor_data;
 	motor_lk_single_data_t *single_data;        // 单电机专用数据，仅在单电机控制模式下使用
-	uint16_t last_encoder;
-	float accumulated_angle;
+	uint16_t last_encoder; ///< 上一有效角度帧的编码器计数。
+	float accumulated_angle; ///< 由单圈编码器增量换算的累计输出轴角度，单位 °。
     uint16_t tx_freq;                            // 发送频率，单位Hz，0表示仅手动发送
     struct k_spinlock lock;                     // 保护 motor_data 的自旋锁，防止接收更新和心跳检测冲突
 
@@ -131,31 +151,7 @@ typedef struct motor_lk_data_t {
 
 /*---------------------------------------------------lk_protocol----------------------------------------------------- */
 /**
- * @brief 多电机控制模式下的帧解析函数，解析失败会返回负值，成功会返回0并更新data中的rx_data
- *
- * @param data	电机设备的接收结构体指针
- * @param frame	接收到的CAN帧指针
- * @return int
- */
-static inline int motor_lk_multicontrol_iq(motor_lk_data_t *data, const struct can_frame *frame)
-{
-	if (frame->data[0] != CLOSED_LOOP_CONTROL) {
-		return -EINVAL;
-	}
-
-	data->motor_data.rx_data.specific_data.lk.temp = (int8_t)frame->data[1];
-	data->motor_data.rx_data.iq = (int16_t)(frame->data[3] << 8 | frame->data[2]);
-	data->motor_data.rx_data.speed = (int16_t)(frame->data[5] << 8 | frame->data[4]);
-	data->motor_data.rx_data.encoder = (uint16_t)(frame->data[7] << 8 | frame->data[6]);
-	data->motor_data.rx_data.valid_mask = (uint32_t)(MOTOR_RX_VALID_ENCODER |
-							 						 MOTOR_RX_VALID_SPEED |
-													 MOTOR_RX_VALID_TORQUE_CURRENT |
-			   										 MOTOR_RX_TYPE_LK);
-	return 0;
-}
-
-/**
- * @brief 单电机控制模式读取电机状态1，可以获取电机的母线电压，电流以及电机错误状态
+ * @brief 解码 V2.36 状态 1 的温度、母线电压（0.01 V/LSB）、母线电流（0.01 A/LSB）及状态字节。
  *
  * @param data	电机设备的接收结构体指针
  * @param frame	接收到的CAN帧指针
@@ -171,18 +167,18 @@ static inline void motor_lk_read_state_1(motor_lk_data_t *data, const struct can
 }
 
 /**
- * @brief 单电机控制模式读取电机状态2，可以获取电机温度，速度，编码器值
+ * @brief 解码状态 2 或同布局的控制回复，速度为 1 °/s/LSB。
  *
- * @param data
- * @param frame
- * @param config
+ * @param data 反馈写入目标，调用者持有其锁。
+ * @param frame 已校验的 8 字节反馈帧，16 位字段为小端。
+ * @param config 电机型号决定字节 2、3 的含义。MS 为功率原始值，其余为转矩电流。
  */
 static inline void motor_lk_read_state_2(motor_lk_data_t *data, const struct can_frame *frame, const motor_lk_config_t *config)
 {
 	data->motor_data.rx_data.specific_data.lk.temp = (int8_t)(frame->data[1]);
 	data->motor_data.rx_data.speed = (int16_t)(frame->data[5] << 8 | frame->data[4]);
 	data->motor_data.rx_data.encoder = (uint16_t)(frame->data[7] << 8 | frame->data[6]);
-	if (config->motor_type == MOTOR_LK_TYPE_MS) // MS电机输出功率,MG,MF电机输出扭矩
+	if (config->motor_type == MOTOR_LK_TYPE_MS)
 	{
 		data->motor_data.rx_data.specific_data.lk.power = (int16_t)(frame->data[3] << 8 | frame->data[2]);
 		data->motor_data.rx_data.valid_mask = (uint32_t)(MOTOR_RX_VALID_ENCODER |
@@ -203,10 +199,10 @@ static inline void motor_lk_read_state_2(motor_lk_data_t *data, const struct can
  * @brief 单电机控制模式读取电机状态3，可以获取电机各相电流
  * 		  解析失败会返回负值，成功会返回0并更新data中的rx_data
  *
- * @param data
- * @param frame
- * @param config
- * @return int
+ * @param data 反馈写入目标，调用者持有其锁。
+ * @param frame 状态 3 回复，三相电流保留为协议原始值。
+ * @param config 电机型号配置。
+ * @return 成功为 0，MS 无相电流采样，返回 -ENOTSUP。
  */
 static inline int motor_lk_read_state_3(motor_lk_data_t *data, const struct can_frame *frame, const motor_lk_config_t *config)
 {
@@ -229,8 +225,8 @@ static inline int motor_lk_read_state_3(motor_lk_data_t *data, const struct can_
 /**
  * @brief 单电机控制模式读取刹车状态，可以获取抱闸器状态
  *
- * @param data
- * @param frame
+ * @param data 反馈写入目标，调用者持有其锁。
+ * @param frame 0x8C 回复，字节 1 为 0 表示抱闸、为 1 表示释放。
  */
 static inline void motor_lk_read_brake_state(motor_lk_data_t *data, const struct can_frame *frame)
 {
@@ -243,9 +239,9 @@ static inline void motor_lk_read_brake_state(motor_lk_data_t *data, const struct
  * @brief 单电机控制模式读取控制参数，控制参数需要参考文档
  *        解析失败会返回负值，成功会返回0并更新data中的control_param
  *
- * @param data
- * @param frame
- * @return int
+ * @param data 单电机反馈写入目标，调用者持有其锁。
+ * @param frame 0xC0 回复，参数号在字节 1，多字节参数为小端。
+ * @return 成功为 0，参数号未知为 -EINVAL。
  */
 static inline int motor_lk_read_control_parameter(motor_lk_data_t *data, const struct can_frame *frame)
 {
@@ -304,8 +300,8 @@ static inline int motor_lk_read_control_parameter(motor_lk_data_t *data, const s
 /**
  * @brief 读取电机的编码器数据，包括原始位置，偏置。
  *
- * @param data
- * @param frame
+ * @param data 单电机反馈写入目标，调用者持有其锁。
+ * @param frame 0x90 回复，依次包含校正后计数、原始计数和零偏。
  */
 static inline void motor_lk_read_encoder(motor_lk_data_t *data, const struct can_frame *frame)
 {
@@ -315,30 +311,26 @@ static inline void motor_lk_read_encoder(motor_lk_data_t *data, const struct can
 }
 
 /**
- * @brief 单电机控制模式下读取多圈角度值，单位是0.01°/LSB ，支持正负值，正值表示顺时针旋转，负值表示逆时针旋转
+ * @brief 解码 0x92 多圈绝对角度，单位 0.01°/LSB，顺时针为正。
  *
- * @param data
- * @param frame
+ * @param data 单电机反馈写入目标，调用者持有其锁。
+ * @param frame 8 字节回复，字节 0 是命令，字节 1～7 是小端有符号角度。
+ * @note 手册将目标容器写为 int64_t，帧表只传输其低 56 位。
  */
 static inline void motor_lk_read_multi_turn_encoder(motor_lk_data_t *data, const struct can_frame *frame)
 {
-    data->single_data->motor_angle =
-        ((int64_t)((uint64_t)frame->data[7] << 56) |
-         (int64_t)((uint64_t)frame->data[6] << 48) |
-         (int64_t)((uint64_t)frame->data[5] << 40) |
-         (int64_t)((uint64_t)frame->data[4] << 32) |
-         (int64_t)((uint64_t)frame->data[3] << 24) |
-         (int64_t)((uint64_t)frame->data[2] << 16) |
-         (int64_t)((uint64_t)frame->data[1] << 8)  |
-         (int64_t)((uint64_t)frame->data[0]));
+    const uint64_t raw = sys_get_le48(&frame->data[1]) | ((uint64_t)frame->data[7] << 48);
+    const int64_t sign = INT64_C(1) << 55;
+
+    data->single_data->motor_angle = (int64_t)(raw ^ (uint64_t)sign) - sign;
 }
 
 /**
  * @brief 单电机控制模式下读取单圈角度值，单位是0.01°/LSB，数值范围0~36000*减速比-1，以编码器零点为起始点，
  *         顺时针旋转增加，逆时针旋转减少，再次回到零点时，数值为0.
  *
- * @param data
- * @param frame
+ * @param data 单电机反馈写入目标，调用者持有其锁。
+ * @param frame 0x94 回复，字节 4～7 为小端无符号角度。
  */
 static inline void motor_lk_read_single_turn_encoder(motor_lk_data_t *data, const struct can_frame *frame)
 {
@@ -349,11 +341,10 @@ static inline void motor_lk_read_single_turn_encoder(motor_lk_data_t *data, cons
 }
 
 /**
- * @brief 单电机下设置编码器零点，电机收到该命令后会将当前位置的编码器值作为新的零点，写入ROM
- *        电机会反馈encoder_offset的值，注意多次写入会影响芯片的寿命
+ * @brief 缓存 0x19 写入 ROM 后由电机返回的编码器零偏。
  *
- * @param data
- * @param frame
+ * @param data 单电机反馈写入目标，调用者持有其锁。
+ * @param frame 0x19 回复，字节 6、7 为小端零偏。
  */
 static inline void motor_lk_set_encoder_zero(motor_lk_data_t *data, const struct can_frame *frame)
 {
@@ -390,11 +381,11 @@ static inline int motor_lk_send_command(const motor_lk_config_t *config,
 /**
  * @brief 写入电机控制参数进入RAM，注意！掉电丢失！
  *
- * @param angle_kp
- * @param angle_ki
- * @param angle_kd
- * @param frame
- * @return int
+ * @param dev 瓴控电机设备。
+ * @param angle_kp 位置环比例系数，协议范围 0～2000。
+ * @param angle_ki 位置环积分系数，协议范围 0～2000。
+ * @param angle_kd 位置环微分系数，协议范围 0～2000。
+ * @return CAN 发送提交结果。
  */
 int motor_lk_writeparam_anglepid(const struct device *dev, int16_t angle_kp, int16_t angle_ki, int16_t angle_kd)
 {
@@ -414,6 +405,7 @@ int motor_lk_writeparam_anglepid(const struct device *dev, int16_t angle_kp, int
     return motor_lk_send_command(config, &item);
 }
 
+/** @brief 写入速度环 PID 原始系数（各 0～2000）到 RAM，返回 CAN 发送提交结果。 */
 int motor_lk_writeparam_speedpid(const struct device *dev, int16_t speed_kp, int16_t speed_ki, int16_t speed_kd)
 {
     const motor_lk_config_t *config = motor_lk_config(dev);
@@ -432,6 +424,7 @@ int motor_lk_writeparam_speedpid(const struct device *dev, int16_t speed_kp, int
     return motor_lk_send_command(config, &item);
 }
 
+/** @brief 写入电流环 PID 原始系数（各 0～2000）到 RAM，返回 CAN 发送提交结果。 */
 int motor_lk_writeparam_currentpid(const struct device *dev, int16_t current_kp, int16_t current_ki, int16_t current_kd)
 {
     const motor_lk_config_t *config = motor_lk_config(dev);
@@ -450,6 +443,7 @@ int motor_lk_writeparam_currentpid(const struct device *dev, int16_t current_kp,
     return motor_lk_send_command(config, &item);
 }
 
+/** @brief 写入 RAM 中的力矩电流或开环限值，参数为协议原始值。 */
 int motor_lk_writeparam_torquelimit(const struct device *dev, int16_t torque_limit)
 {
     const motor_lk_config_t *config = motor_lk_config(dev);
@@ -464,6 +458,7 @@ int motor_lk_writeparam_torquelimit(const struct device *dev, int16_t torque_lim
     return motor_lk_send_command(config, &item);
 }
 
+/** @brief 写入 RAM 中的电机速度上限，单位 0.01 °/s/LSB。 */
 int motor_lk_writeparam_speedlimit(const struct device *dev, int32_t speed_limit)
 {
     const motor_lk_config_t *config = motor_lk_config(dev);
@@ -480,6 +475,7 @@ int motor_lk_writeparam_speedlimit(const struct device *dev, int32_t speed_limit
     return motor_lk_send_command(config, &item);
 }
 
+/** @brief 写入 RAM 中的电机角度上限，单位 0.01°/LSB。 */
 int motor_lk_writeparam_anglelimit(const struct device *dev, int32_t angle_limit)
 {
     const motor_lk_config_t *config = motor_lk_config(dev);
@@ -496,6 +492,7 @@ int motor_lk_writeparam_anglelimit(const struct device *dev, int32_t angle_limit
     return motor_lk_send_command(config, &item);
 }
 
+/** @brief 写入 RAM 中的电流斜率，协议原始范围为 0～30000。 */
 int motor_lk_writeparam_currentramp(const struct device *dev, int32_t current_ramp)
 {
     const motor_lk_config_t *config = motor_lk_config(dev);
@@ -512,6 +509,7 @@ int motor_lk_writeparam_currentramp(const struct device *dev, int32_t current_ra
     return motor_lk_send_command(config, &item);
 }
 
+/** @brief 写入 RAM 中的速度斜率，单位 1 °/s²/LSB。 */
 int motor_lk_writeparam_speedramp(const struct device *dev, int32_t speed_ramp)
 {
     const motor_lk_config_t *config = motor_lk_config(dev);
@@ -531,8 +529,8 @@ int motor_lk_writeparam_speedramp(const struct device *dev, int32_t speed_ramp)
 /**
  * @brief 清除电机错误状态，返回与读取电机状态1一致
  *
- * @param frame
- * @return int
+ * @param dev 瓴控电机设备。
+ * @return CAN 发送提交结果。
  */
 static inline int motor_lk_clearerror(const struct device *dev)
 {
@@ -553,10 +551,10 @@ static inline int motor_lk_clearerror(const struct device *dev)
 }
 
 /**
- * @brief 失能电机，清除之前的全部控制命令，LED由常亮变慢闪，此时电机还可以回复控制命令，但不会执行,反馈和主机相同
+ * @brief 发送 0x80 关闭电机，电机清除累计圈数和此前收到的控制命令。
  *
- * @param frame
- * @return int
+ * @param dev 瓴控电机设备。
+ * @return CAN 发送提交结果。
  */
 static inline int motor_lk_disable(const struct device *dev)
 {
@@ -579,8 +577,8 @@ static inline int motor_lk_disable(const struct device *dev)
 /**
  * @brief 使能电机，LED由慢闪变常亮，电机恢复执行控制命令，反馈和主机相同
  *
- * @param frame
- * @return int
+ * @param dev 瓴控电机设备。
+ * @return CAN 发送提交结果。
  */
 static inline int motor_lk_enable(const struct device *dev)
 {
@@ -603,8 +601,8 @@ static inline int motor_lk_enable(const struct device *dev)
 /**
  * @brief 停止电机，但是不清除电机运行状态，再次发送控制命令可以控制电机，反馈和主机相同(1帧)
  *
- * @param frame
- * @return int
+ * @param dev 瓴控电机设备。
+ * @return CAN 发送提交结果。
  */
 static inline int motor_lk_stop(const struct device *dev)
 {
@@ -625,12 +623,11 @@ static inline int motor_lk_stop(const struct device *dev)
 }
 
 /**
- * @brief 开环控制，仅在MS上可用，TODO: 入参应该是扭矩会好一点
+ * @brief 缓存 MS 的开环电压控制命令 0xA0。
  *
- * @param power_control
- * @param frame
- * @param config
- * @return int
+ * @param dev 配置为单电机模式的 MS 电机设备。
+ * @param power_control 开环电压给定原始值，限幅到 ±850。
+ * @return 缓存成功为 0，模式或型号不支持为 -ENOTSUP。
  */
 int motor_lk_single_open_loop_control(const struct device *dev, int16_t power_control)
 {
@@ -659,9 +656,9 @@ int motor_lk_single_open_loop_control(const struct device *dev, int16_t power_co
  * @brief 单电机的转矩闭环控制命令，仅在MF，MH，MG上可用，数值范围是-2048~2048
  *        对应的MF电机实际转矩电流是-16.5A~16.5A，MG电机实际转矩电流是-33A~33A
  *
- * @param iq_control
- * @param frame
- * @return int
+ * @param dev 配置为单电机模式的瓴控电机设备。
+ * @param iq_control 转矩电流给定原始值。
+ * @return 缓存成功为 0，模式或型号不支持为 -ENOTSUP。
  */
 int motor_lk_single_torque_control(const struct device *dev, int16_t iq_control)
 {
@@ -717,10 +714,10 @@ static inline bool motor_lk_valid_position_command(const motor_lk_config_t *conf
  * @brief 速度闭环控制，带有力矩限制，speed_control受上位机限制，反馈和读取电机状态2一致(仅命令字节data[0]不同)
  *        分辨率为0.01dps/LSB
  *
- * @param speed_control
- * @param iq_control
- * @param frame
- * @return int
+ * @param dev 配置为单电机模式的瓴控电机设备。
+ * @param target_speed_control 输出轴速度（°/s），乘以减速比后量化为协议值。
+ * @param iq_control 转矩电流限制原始值，限幅到 ±2048。
+ * @return 缓存成功为 0，模式、型号或速度参数无效时为负错误码。
  */
 int motor_lk_single_speed_control(const struct device *dev, float target_speed_control, int16_t iq_control)
 {
@@ -760,8 +757,8 @@ int motor_lk_single_speed_control(const struct device *dev, float target_speed_c
 /**
  * @brief 多圈位置闭环控制命令1，对应实际位置为0.01degree/LSB,也就是36000代表360°
  *        受上位机的速度，位置等最大值限制。反馈和读取电机状态2一致(仅命令字节data[0]不同)
- * @param angle_control
- * @param frame
+ * @param dev 配置为单电机模式的瓴控电机设备。
+ * @param target_angle 输出轴绝对角度（°）。
  */
 void motor_lk_single_multi_turn_position_control_1(const struct device *dev, float target_angle)
 {
@@ -792,9 +789,9 @@ void motor_lk_single_multi_turn_position_control_1(const struct device *dev, flo
  *        最大转速对应实际转速1dps/LSB,也就是360代表360dps
  *        受上位机的速度，位置等最大值限制。反馈和读取电机状态2一致(仅命令字节data[0]不同)
  *
- * @param angle_control
- * @param max_speed
- * @param frame
+ * @param dev 配置为单电机模式的瓴控电机设备。
+ * @param target_angle 输出轴绝对角度（°）。
+ * @param target_max_speed 输出轴速度上限（°/s）。
  */
 void motor_lk_single_multi_turn_position_control_2(const struct device *dev, float target_angle,
                                                   float target_max_speed)
@@ -824,9 +821,9 @@ void motor_lk_single_multi_turn_position_control_2(const struct device *dev, flo
 /**
  * @brief 单圈位置闭环控制命令1，对应实际位置为0.01degree/LSB,也就是36000代表360°，带有转向参数。
  *
- * @param spin_direction
- * @param angle_control
- * @param frame
+ * @param dev 配置为单电机模式的瓴控电机设备。
+ * @param spin_direction false 为顺时针，true 为逆时针。
+ * @param target_angle 输出轴单圈目标角度（°）。
  */
 void motor_lk_single_single_turn_position_control_1(const struct device *dev, bool spin_direction,
                                                    float target_angle)
@@ -856,10 +853,10 @@ void motor_lk_single_single_turn_position_control_1(const struct device *dev, bo
 /**
  * @brief 单圈位置闭环控制命令2，对应实际位置为0.01degree/LSB,也就是36000代表360°，带有转向参数和速度限制。
  *
- * @param spin_direction
- * @param angle_control
- * @param max_speed
- * @param frame
+ * @param dev 配置为单电机模式的瓴控电机设备。
+ * @param spin_direction false 为顺时针，true 为逆时针。
+ * @param target_angle 输出轴单圈目标角度（°）。
+ * @param target_max_speed 输出轴速度上限（°/s）。
  */
 void motor_lk_single_single_turn_position_control_2(const struct device *dev, bool spin_direction,
                                                    float target_angle, float target_max_speed)
@@ -889,8 +886,8 @@ void motor_lk_single_single_turn_position_control_2(const struct device *dev, bo
 /**
  * @brief 增量位置闭环控制命令1，对应实际增量位置为0.01degree/LSB,也就是36000代表360°
  *
- * @param angle_increment
- * @param frame
+ * @param dev 配置为单电机模式的瓴控电机设备。
+ * @param target_angle_increment 输出轴角度增量（°），符号决定方向。
  */
 void motor_lk_single_incremental_position_control_1(const struct device *dev,
                                                    float target_angle_increment)
@@ -920,9 +917,10 @@ void motor_lk_single_incremental_position_control_1(const struct device *dev,
 /**
  * @brief 增量位置闭环控制命令2，对应实际增量位置为0.01degree/LSB,也就是36000代表360°，带有速度限制
  *
- * @param angle_increment
- * @param max_speed
- * @param frame
+ * @param dev 配置为单电机模式的瓴控电机设备。
+ * @param target_angle_increment 输出轴角度增量（°），符号决定方向。
+ * @param target_max_speed 输出轴速度上限（°/s）。
+ * @note V2.36 文字写 uint32_t，但帧表为字节 2、3，按无符号 16 位发送。
  */
 void motor_lk_single_incremental_position_control_2(const struct device *dev,
                                                    float target_angle_increment, float target_max_speed)
@@ -952,11 +950,10 @@ void motor_lk_single_incremental_position_control_2(const struct device *dev,
 /*---------------------------------------------------------lk motor multi mode control api----------------------------------------------------------------------*/
 
 /**
- * @brief 多电机扭矩控制.
- * 
- * @param dev 
- * @param bus_current 
- * @return int 
+ * @brief 缓存 0x280 广播扭矩电流或开环电压给定。
+ * @param dev 配置为广播模式且发送 ID 为 0x280 的设备。
+ * @param bus_current 协议给定原始值。MF/MG 限幅到 ±2000，MS 限幅到 ±850。
+ * @return 缓存成功为 0，模式或型号无效时为负错误码。
  */
 static inline int motor_lk_multi_torque_control(const struct device *dev, int16_t bus_current)
 {
@@ -991,11 +988,10 @@ static inline int motor_lk_multi_torque_control(const struct device *dev, int16_
 }
 
 /**
- * @brief 多电机的速度控制命令，speed_value的范围是-32768 ~ 32767dps，分辨率是1dps/LSB
- * 
- * @param dev 
- * @param speed_value 
- * @return int 
+ * @brief 缓存 0x281 广播速度给定，协议速度范围为 -32768～32767 °/s。
+ * @param dev 配置为广播模式且发送 ID 为 0x281 的设备。
+ * @param target_speed_value 输出轴速度（°/s）。驱动乘以减速比并限幅。
+ * @return 缓存成功为 0，不支持该模式或参数无效时为负错误码。
  */
 int motor_lk_multi_speed_control(const struct device *dev, float target_speed_value)
 {
@@ -1025,11 +1021,10 @@ int motor_lk_multi_speed_control(const struct device *dev, float target_speed_va
 }
 
 /**
- * @brief 多电机的位置控制命令，angle_value的范围是-32768 ~ 32767dps，分辨率是0.01degree/LSB，也就是36000代表360°，
- * 
- * @param dev 
- * @param angle_value 
- * @return int 
+ * @brief 缓存 0x282 广播绝对位置给定，线上的电机角度范围为 -327.68°～327.67°。
+ * @param dev 配置为广播模式且发送 ID 为 0x282 的设备。
+ * @param target_angle_value 输出轴绝对角度，以 0.01° 为单位。驱动乘以减速比并限幅。
+ * @return 缓存成功为 0，不支持该模式或参数无效时为负错误码。
  */
 int motor_lk_multi_position_control(const struct device *dev, float target_angle_value)
 {
@@ -1057,12 +1052,10 @@ int motor_lk_multi_position_control(const struct device *dev, float target_angle
 }
 
 /**
- * @brief 多电机下的混合命令，motor_command就是单电机下的控制命令
-          支持0x9A,0x9B,0x9C,0x80,0x88,0x81。其他暂不支持
- * 
- * @param dev 
- * @param motor_command 
- * @return int 
+ * @brief 缓存 0x288 广播混合命令，每个节点的第二个字节为零。
+ * @param dev 配置为广播模式且发送 ID 为 0x288 的设备。
+ * @param motor_command 命令字，支持 0x9A、0x9B、0x9C、0x80、0x88 和 0x81。
+ * @return 缓存成功为 0，不支持该模式或命令无效时为负错误码。
  */
 int motor_lk_multi_mixed_control(const struct device *dev, uint16_t motor_command)
 {
@@ -1073,6 +1066,9 @@ int motor_lk_multi_mixed_control(const struct device *dev, uint16_t motor_comman
     if (config->control_mode != MOTOR_LK_MODE_MULTI_TORQUE || config->tx_id != 0x288)
     {
         return -ENOTSUP;
+    }
+    if (!motor_lk_is_mixed_command(motor_command)) {
+        return -EINVAL;
     }
     key = k_spin_lock(&data->lock);
     memset(data->motor_data.tx_data, 0, 8); // 先清零，避免之前的控制命令对这次控制造成影响

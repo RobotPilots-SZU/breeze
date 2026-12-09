@@ -18,11 +18,8 @@
 
 static bool motor_dm_update_heartbeat_status(const struct device *dev);
 
-/**
- * @brief 心跳自动检测工作处理函数
- *
- */
 #if defined(CONFIG_BLDCM_HEARTBEAT_AUTOCHECK)
+/** @brief 检查反馈超时并重新安排下一次检查。 */
 static void motor_dm_hb_work_handler(struct k_work *work)
 {
 	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
@@ -38,6 +35,11 @@ static void motor_dm_hb_work_handler(struct k_work *work)
 #endif
 
 #if defined(CONFIG_CAN_RX_MANAGER)
+/**
+ * @brief 按反馈载荷分发遥测或寄存器回复，只有有效遥测刷新心跳。
+ * @param frame Master ID 过滤器匹配的 CAN 帧。
+ * @param user_data 对应的达妙电机设备。
+ */
 static void motor_dm_can_rx_handler(const struct can_frame *frame, void *user_data)
 {
     struct device *motor_dev = (struct device *)user_data;
@@ -61,7 +63,10 @@ static void motor_dm_can_rx_handler(const struct can_frame *frame, void *user_da
         return;
     }
 
-    if((frame->data[0] & 0x0F) == config->tx_id)
+    /* The frame table leaves four bits for the node ID despite the manual's "low eight bits" wording.
+     * A register reply with the same low nibble is ambiguous; this path gives telemetry priority.
+     */
+    if ((frame->data[0] & 0x0FU) == (motor_dm_node_id(config) & 0x0FU))
     {
         motor_rx_data_t rx = {0};
         motor_dm_receive_data(config, &rx, frame);
@@ -102,6 +107,12 @@ static void motor_dm_can_rx_handler(const struct can_frame *frame, void *user_da
 #endif
 
 #if defined(CONFIG_CAN_TX_MANAGER)
+/**
+ * @brief 将缓存命令复制到标准 CAN 帧，纯速度模式 DLC 为 4，其余为 8。
+ * @param[out] frame 发送管理器正在组装的帧。
+ * @param user_data 对应的达妙电机设备。
+ * @return 成功为 0，未知模式为 -EINVAL。
+ */
 static int motor_dm_can_tx_fillbuffer_handler(struct can_frame *frame, void *user_data)
 {
     struct device *motor_dev = (struct device *)user_data;
@@ -148,10 +159,9 @@ static int motor_dm_can_tx_fillbuffer_handler(struct can_frame *frame, void *use
 #endif
 
 /**
- * @brief 单电机注册接口，通过 motor_id 识别电机实例，配置了can的接收过滤器
- *
- * @param dev
- * @return int
+ * @brief 按 Master ID 注册接收过滤器，按控制帧 ID 注册周期发送回调。
+ * @param dev 达妙电机设备。
+ * @return 成功为 0，失败为负错误码。
  */
 static int motor_dm_can_register_motor(const struct device *dev)
 {
@@ -187,6 +197,7 @@ static int motor_dm_can_register_motor(const struct device *dev)
 	return 0;
 }
 
+/** @brief 检查遥测超时并使过期反馈失效，返回当前是否在线。 */
 static bool motor_dm_update_heartbeat_status(const struct device *dev)
 {
 	motor_dm_data_t *data = dev->data;
@@ -210,6 +221,7 @@ static int motor_dm_can_get_heartbeat_status(const struct device *dev)
     return motor_dm_update_heartbeat_status(dev);
 }
 
+/** @brief 在锁内复制最新的原始反馈快照。 */
 static int motor_dm_can_get_rxdata(const struct device *dev, motor_rx_data_t *rx)
 {
     motor_dm_data_t *data = dev->data;
@@ -241,6 +253,7 @@ static uint32_t motor_dm_get_capabilities(const struct device *dev)
 	}
 }
 
+/** @brief 将输出轴扭矩（N·m）换算成 MIT 前馈扭矩，位置和速度增益置零。 */
 static int motor_dm_set_torque(const struct device *dev, float torque)
 {
 	const motor_dm_config_t *config = (const motor_dm_config_t *)dev->config;
@@ -254,6 +267,7 @@ static int motor_dm_set_torque(const struct device *dev, float torque)
 	return 0;
 }
 
+/** @brief 将输出轴速度（rpm）换算为协议速度（rad/s），仅用于纯速度模式。 */
 static int motor_dm_set_speed(const struct device *dev, float speed)
 {
 	const motor_dm_config_t *config = (const motor_dm_config_t *)dev->config;
@@ -266,6 +280,7 @@ static int motor_dm_set_speed(const struct device *dev, float speed)
 	return -ENOTSUP;
 }
 
+/** @brief 将输出轴位置（°）换算为协议位置（rad），速度上限取配置值。 */
 static int motor_dm_set_position(const struct device *dev, float output_position)
 {
 	const motor_dm_config_t *config = (const motor_dm_config_t *)dev->config;
@@ -280,6 +295,7 @@ static int motor_dm_set_position(const struct device *dev, float output_position
 	return -ENOTSUP;
 }
 
+/** @brief 按配置的传动比报告输出轴位置（°）、转速（rpm）、扭矩（N·m）和线圈温度（°C）。 */
 static void motor_dm_get_report(const struct device *dev, motor_report_t *report)
 {
 	const motor_dm_config_t *config = (const motor_dm_config_t *)dev->config;
@@ -331,16 +347,18 @@ const motor_driver_api_t motor_dm_can_api = {
 
 
 /**
- * @brief dm电机实例的初始化
- *
- * @param dev
- * @return int
+ * @brief 启动 CAN、注册收发回调，并尝试使能电机。
+ * @param dev 达妙电机设备。
+ * @return 成功为 0，失败为负错误码。
  */
 static int motor_dm_can_init(const struct device *dev)
 {
 	const motor_dm_config_t *config = dev->config;
 	motor_dm_data_t *data = dev->data;
 	__ASSERT(device_is_ready(config->can_dev), "CAN device not ready");
+	if (motor_dm_node_id(config) > CAN_STD_ID_MASK) {
+		return -EINVAL;
+	}
 
 	int start_ret = can_start(config->can_dev);
 	if ((start_ret < 0) && (start_ret != -EALREADY)) {

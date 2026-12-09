@@ -17,24 +17,25 @@ typedef enum {
 } motor_dm_type_t;
 
 typedef enum {
-    MOTOR_DM_MODE_MULTI_TORQUE, ///< 多电机扭矩模式
+    MOTOR_DM_MODE_MULTI_TORQUE, ///< 多电机扭矩模式，当前驱动未解码其反馈。
     MOTOR_DM_MODE_MIT, ///< MIT模式
     MOTOR_DM_MODE_POSITION_SPEED, ///< 位置-速度模式 (位置模式)
     MOTOR_DM_MODE_SPEED, ///< 速度模式
 } motor_dm_mode_t;
 
 /**
- * @brief 达妙电机寄存器读
- * @param dev 电机设备指针
- * @param register_address 寄存器地址
- *
+ * @brief 提交达妙寄存器读取命令。
+ * @param dev 已初始化的达妙电机设备。
+ * @param register_address 寄存器地址。
+ * @return 成功提交为 0，提交失败为负错误码。回复由接收回调处理。
  */
 int motor_dm_read_register(const struct device *dev, uint8_t register_address);
 /**
- * @brief 达妙电机保存寄存器值
- * @param dev 电机设备指针
- * @param register_address 寄存器地址
- *
+ * @brief 提交达妙寄存器写入命令。
+ * @param dev 已初始化的达妙电机设备。
+ * @param register_address 寄存器地址。
+ * @param data 寄存器的 32 位原始值，以小端发送。
+ * @return 成功提交为 0，提交失败为负错误码。
  */
 int motor_dm_write_register(const struct device *dev, uint8_t register_address, uint32_t data);
 /* 将寄存器数据保存到非易失性存储。 */

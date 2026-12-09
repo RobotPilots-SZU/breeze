@@ -50,10 +50,11 @@ typedef enum {
 	MOTOR_DJI_CONTROL_VELOCITY,
 } motor_dji_control_mode_t;
 
+/** @brief DJI 电机的设备树配置，对应 C620、C610 或 GM6020 的 CAN 电流控制。 */
 typedef struct motor_dji_config_t {
     motor_config_t common;
-    uint16_t tx_id;
-    uint16_t rx_id;
+    uint16_t tx_id; ///< C620/C610 使用 0x200/0x1FF，GM6020 电流模式使用 0x1FE/0x2FE。
+    uint16_t rx_id; ///< C620/C610 为 0x200 + 电调 ID，GM6020 为 0x204 + 电机 ID。
     motor_dji_type_t motor_type;
     const char *motor_label;
     motor_dji_control_mode_t control_mode;
@@ -66,13 +67,14 @@ typedef struct motor_dji_config_t {
 #endif
 } motor_dji_config_t;
 
+/** @brief DJI 的收发缓存、反馈超时和由单圈编码器累计的输出轴角度。 */
 typedef struct motor_dji_data_t
 {
     motor_data_t motor_data;
     uint16_t tx_freq;                        // 发送频率，单位Hz，0表示仅手动发送
     struct k_spinlock lock;                 // 保护 motor_data 的自旋锁，防止接收更新和心跳检测冲突
-    uint16_t last_encoder;
-    float accumulated_angle;
+    uint16_t last_encoder; ///< 上一帧的转子编码器计数。
+    float accumulated_angle; ///< 相对首帧的累计输出轴角度，单位 °。
 
 #if defined(CONFIG_BLDCM_HEARTBEAT_AUTOCHECK)
     const struct device *dev_self;          // 指向自身设备的指针，用于心跳自动检测
@@ -80,6 +82,11 @@ typedef struct motor_dji_data_t
 #endif
 } motor_dji_data_t;
 
+/**
+ * @brief 解码 C620 反馈的转子计数、转速（rpm）、转矩电流原始值和温度（°C）。
+ * @param data 反馈写入目标，调用者持有其锁。
+ * @param frame 已校验的 8 字节标准数据帧，16 位字段为大端。
+ */
 static inline void motor_dji_m3508_parse_rx_frame(motor_dji_data_t *data, const struct can_frame *frame)
 {
     data->motor_data.rx_data.encoder = (uint16_t)((frame->data[0] << 8) | frame->data[1]);
@@ -92,6 +99,12 @@ static inline void motor_dji_m3508_parse_rx_frame(motor_dji_data_t *data, const 
                                                      MOTOR_RX_TYPE_DJI_3508);
 }
 
+/**
+ * @brief 解码 C610 的转子计数、转速（rpm）和实际输出转矩原始值。
+ * @param data 反馈写入目标，调用者持有其锁。
+ * @param frame 已校验的 8 字节标准数据帧。手册将字节 6、7 标为保留。
+ * @note C610 手册将字节 4、5 称为实际输出转矩，未给出反馈值到 N·m 的比例。
+ */
 static inline void motor_dji_m2006_parse_rx_frame(motor_dji_data_t *data, const struct can_frame *frame)
 {
     data->motor_data.rx_data.encoder = (uint16_t)((frame->data[0] << 8) | frame->data[1]);
@@ -102,6 +115,11 @@ static inline void motor_dji_m2006_parse_rx_frame(motor_dji_data_t *data, const 
                                                      MOTOR_RX_VALID_TORQUE_CURRENT);
 }
 
+/**
+ * @brief 解码 GM6020 的机械角度计数、转速（rpm）、转矩电流原始值和温度（°C）。
+ * @param data 反馈写入目标，调用者持有其锁。
+ * @param frame 已校验的 8 字节标准数据帧，16 位字段为大端。
+ */
 static inline void motor_dji_m6020_parse_rx_frame(motor_dji_data_t *data, const struct can_frame *frame)
 {
     data->motor_data.rx_data.encoder = (uint16_t)((frame->data[0] << 8) | frame->data[1]);
