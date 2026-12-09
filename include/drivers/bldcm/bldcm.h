@@ -1,9 +1,18 @@
+/**
+ * @file bldcm.h
+ * @author Sassinak, vix_hentx (w1084349470@outlook.com)
+ * @brief 无刷直流 电机驱动
+ * @note 此处提供统一电机驱动模型, 统一都进行减速比等等参数的转换, 而电机特化驱动中尊重手册, 通常不换算
+ * @version 0.1
+ * @date 2026-12-09
+ * 
+ * @copyright Copyright (c) 2026
+ * 
+ */
 #ifndef __BREEZE_DRIVERS_BLDCM_H__
 #define __BREEZE_DRIVERS_BLDCM_H__
 
 #include <zephyr/device.h>
-#include <math.h>
-#include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -55,16 +64,16 @@ extern "C"
         uint8_t error_state;           // 错误状态：0x00-失能, 0x01-使能, 0x08-超压, 0x09-欠压, 0x0A-过流, 0x0B-MOS过温, 0x0C-电机过温, 0x0D-通信异常, 0x0E-过载
         uint8_t mos_temp; // MOS 温度，°C
         uint8_t motor_temp; // 电机温度，°C
-        float velocity;             // 实际速度，单位rad/s。
-        float position;             // 实际位置，单位rad。
+        float velocity;             // 电机侧实际角速度，单位degree/s。
+        float position;             // 电机侧实际位置，单位degree。
         float torque;              // 实际扭矩，单位nm。
     } motor_dm_rx_data_t;
 
     typedef struct motor_rx_data
     {
-        int16_t speed;              // 速度值
-        int32_t encoder;            // 编码器原始值
-        int16_t iq;                 // 扭矩电流值
+        int16_t speed;              // 协议原始速度值；单位和轴侧由电机协议决定
+        int32_t encoder;            // 协议原始编码器值
+        int16_t iq;                 // 协议原始电流或扭矩码
         uint32_t valid_mask;        // 有效数据掩码
         union {
             motor_dji_m3508_rx_data_t m3508;
@@ -90,6 +99,7 @@ extern "C"
         MOTOR_CAP_TORQUE = 1u << 0,
         MOTOR_CAP_SPEED = 1u << 1,
         MOTOR_CAP_POSITION = 1u << 2,
+        MOTOR_CAP_IMPEDANCE = 1u << 3,
     } motor_capability_mask_t;
 
     typedef enum motor_angle_reference {
@@ -101,10 +111,10 @@ extern "C"
     {
         uint16_t encoder_cpr; // 电机转子每圈编码器计数
         uint8_t gear_ratio; // 电机转速 / 输出轴转速
-        float position_min; // 输出轴位置，度
-        float position_max; // 输出轴位置，度
-        float speed_min; // 输出轴转速，rpm
-        float speed_max; // 输出轴转速，rpm
+        float position_min; // 输出轴位置，degree
+        float position_max; // 输出轴位置，degree
+        float speed_min; // 输出轴角速度，degree/s
+        float speed_max; // 输出轴角速度，degree/s
         float torque_min; // 输出轴扭矩，N·m
         float torque_max; // 输出轴扭矩，N·m
         motor_angle_reference_t angle_reference; // get_report().angle 的零点
@@ -120,12 +130,21 @@ extern "C"
 
     typedef struct motor_report
     {
-        float angle; // 输出轴角度，度
-        float speed; // 输出轴转速，rpm
+        float angle; // 输出轴角度，degree
+        float speed; // 输出轴角速度，degree/s
         float torque; // 输出轴扭矩，N·m
         int16_t temp; // 温度，°C
         uint32_t valid_mask;
     } motor_report_t;
+
+    /** Output-shaft impedance command in SI units. */
+    typedef struct motor_impedance_command {
+        float position; // 输出轴目标位置，degree
+        float velocity; // 输出轴目标角速度，degree/s
+        float kp; // N·m/degree
+        float kd; // N·m/(degree/s)
+        float torque_ff; // 输出轴前馈扭矩，N·m
+    } motor_impedance_command_t;
 
     typedef struct motor_status
     {
@@ -167,8 +186,6 @@ extern "C"
      */
     typedef int (*motor_api_get_rx_data)(const struct device *dev, motor_rx_data_t *rx);
 
-    typedef int (*motor_api_set_torque_current)(const struct device *dev, int16_t bus_current);
-
     /**
      * @typedef motor_api_is_online
      * @brief application/middleware get motor heartbeat status
@@ -188,6 +205,7 @@ extern "C"
     typedef int (*motor_api_set_torque)(const struct device *dev, float torque);
     typedef int (*motor_api_set_speed)(const struct device *dev, float speed);
     typedef int (*motor_api_set_position)(const struct device *dev, float position);
+    typedef int (*motor_api_set_impedance)(const struct device *dev, const motor_impedance_command_t *command);
     typedef void (*motor_api_get_report)(const struct device *dev, motor_report_t *report);
     typedef void (*motor_api_get_status)(const struct device *dev, motor_status_t *status);
 
@@ -195,7 +213,6 @@ extern "C"
     {
         motor_api_get_rx_data get_rx_data;
         motor_api_is_online is_online;
-        motor_api_set_torque_current set_torque_current;
         motor_api_clear_error clear_error;
         motor_api_disable disable;
         motor_api_enable enable;
@@ -205,6 +222,7 @@ extern "C"
         motor_api_set_torque set_torque;
         motor_api_set_speed set_speed;
         motor_api_set_position set_position;
+        motor_api_set_impedance set_impedance;
         motor_api_get_report get_report;
         motor_api_get_status get_status;
     } motor_driver_api_t;
@@ -226,15 +244,6 @@ extern "C"
             return -ENOSYS;
         }
         return api->get_rx_data(dev, rx);
-    }
-
-    static inline int motor_set_torque_current(const struct device *dev, int16_t bus_current)
-    {
-        const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if (api->set_torque_current == NULL) {
-            return -ENOSYS;
-        }
-        return api->set_torque_current(dev, bus_current);
     }
 
     static inline int motor_clear_error(const struct device *dev)
@@ -316,6 +325,15 @@ extern "C"
             return -ENOSYS;
         }
         return api->set_position(dev, position);
+    }
+
+    static inline int motor_set_impedance(const struct device *dev, const motor_impedance_command_t *command)
+    {
+        const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
+        if (api->set_impedance == NULL) {
+            return -ENOSYS;
+        }
+        return api->set_impedance(dev, command);
     }
 
     static inline void motor_get_report(const struct device *dev, motor_report_t *report)

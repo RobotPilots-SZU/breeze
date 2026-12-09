@@ -166,9 +166,11 @@ static inline void motor_dm_receive_data(const motor_dm_config_t *config, motor_
                                                      MOTOR_RX_VALID_ENCODER |
                                                      MOTOR_RX_TYPE_DM);
     rx->specific_data.dm.velocity =
-        uint_to_float(rx->speed, config->parameter_limits.velocity_min, config->parameter_limits.velocity_max, 12);
+        uint_to_float(rx->speed, config->parameter_limits.velocity_min, config->parameter_limits.velocity_max, 12) *
+        57.295779513F;
     rx->specific_data.dm.position =
-        uint_to_float(rx->encoder, config->parameter_limits.position_min, config->parameter_limits.position_max, 16);
+        uint_to_float(rx->encoder, config->parameter_limits.position_min, config->parameter_limits.position_max, 16) *
+        57.295779513F;
     rx->specific_data.dm.torque =
         uint_to_float(rx->iq, config->parameter_limits.torque_min, config->parameter_limits.torque_max, 12);
 }
@@ -380,8 +382,8 @@ static inline int motor_dm_clear_error(const struct device *dev)
  * @brief 缓存 MIT 模式的 8 字节控制帧，按固件端点限幅并量化为 16/12/12/12/12 位。
  *
  * @param dev 配置为 MIT 模式的达妙电机设备。
- * @param pos 协议位置给定，单位 rad。
- * @param vel 协议速度给定，单位 rad/s。
+ * @param pos 电机侧位置给定，单位 degree。
+ * @param vel 电机侧角速度给定，单位 degree/s。
  * @param position_kp 位置误差的比例增益，手册范围 0～500。
  * @param position_kd 速度误差的阻尼增益，手册范围 0～5。
  * @param torque 前馈扭矩给定，单位 N·m。
@@ -398,11 +400,13 @@ void motor_dm_encode_mit_command(const struct device *dev, float pos, float vel,
         return;
     }
     motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
+    const float protocol_pos = pos * 0.01745329252F;
+    const float protocol_vel = vel * 0.01745329252F;
     k_spinlock_key_t key = k_spin_lock(&data->lock);
-    data->motor_data.tx_data[0] = (float_to_uint(pos, config->parameter_limits.position_min, config->parameter_limits.position_max, 16) >> 8) & 0xFF;
-    data->motor_data.tx_data[1] = float_to_uint(pos, config->parameter_limits.position_min, config->parameter_limits.position_max, 16) & 0xFF;
-    data->motor_data.tx_data[2] = (float_to_uint(vel, config->parameter_limits.velocity_min, config->parameter_limits.velocity_max, 12) >> 4) & 0xFF;
-    data->motor_data.tx_data[3] = ((float_to_uint(vel, config->parameter_limits.velocity_min, config->parameter_limits.velocity_max, 12) & 0x0F) << 4)
+    data->motor_data.tx_data[0] = (float_to_uint(protocol_pos, config->parameter_limits.position_min, config->parameter_limits.position_max, 16) >> 8) & 0xFF;
+    data->motor_data.tx_data[1] = float_to_uint(protocol_pos, config->parameter_limits.position_min, config->parameter_limits.position_max, 16) & 0xFF;
+    data->motor_data.tx_data[2] = (float_to_uint(protocol_vel, config->parameter_limits.velocity_min, config->parameter_limits.velocity_max, 12) >> 4) & 0xFF;
+    data->motor_data.tx_data[3] = ((float_to_uint(protocol_vel, config->parameter_limits.velocity_min, config->parameter_limits.velocity_max, 12) & 0x0F) << 4)
                                 | ((float_to_uint(position_kp, config->parameter_limits.kp_min, config->parameter_limits.kp_max, 12) >> 8) & 0x0F);
     data->motor_data.tx_data[4] = float_to_uint(position_kp, config->parameter_limits.kp_min, config->parameter_limits.kp_max, 12) & 0xFF;
     data->motor_data.tx_data[5] = (float_to_uint(position_kd, config->parameter_limits.kd_min, config->parameter_limits.kd_max, 12) >> 4) & 0xFF;
@@ -416,8 +420,8 @@ void motor_dm_encode_mit_command(const struct device *dev, float pos, float vel,
  * @brief 缓存位置速度模式的 8 字节小端浮点控制帧。
  *
  * @param dev 配置为位置速度模式的达妙电机设备，发送 ID 为 CAN_ID + 0x100。
- * @param pos 协议目标位置，单位 rad。
- * @param vel 梯形速度曲线的匀速段速度上限，单位 rad/s。
+ * @param pos 电机侧目标位置，单位 degree。
+ * @param vel 梯形速度曲线的匀速段速度上限，单位 degree/s。
  */
 void motor_dm_position_velocity_control(const struct device *dev, float pos, float vel)
 {
@@ -430,9 +434,11 @@ void motor_dm_position_velocity_control(const struct device *dev, float pos, flo
     }
     motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
 
+    const float protocol_pos = pos * 0.01745329252F;
+    const float protocol_vel = vel * 0.01745329252F;
     uint32_t pos_bits, vel_bits;
-    memcpy(&pos_bits, &pos, sizeof(pos_bits));
-    memcpy(&vel_bits, &vel, sizeof(vel_bits));
+    memcpy(&pos_bits, &protocol_pos, sizeof(pos_bits));
+    memcpy(&vel_bits, &protocol_vel, sizeof(vel_bits));
     k_spinlock_key_t key = k_spin_lock(&data->lock);
     sys_put_le32(pos_bits, &data->motor_data.tx_data[0]);
     sys_put_le32(vel_bits, &data->motor_data.tx_data[4]);
@@ -443,7 +449,7 @@ void motor_dm_position_velocity_control(const struct device *dev, float pos, flo
  * @brief 缓存纯速度模式的 4 字节小端浮点控制帧。
  *
  * @param dev 配置为纯速度模式的达妙电机设备，发送 ID 为 CAN_ID + 0x200。
- * @param vel 协议速度给定，单位 rad/s。
+ * @param vel 电机侧角速度给定，单位 degree/s。
  */
 void motor_dm_velocity_control(const struct device *dev, float vel)
 {
@@ -455,8 +461,9 @@ void motor_dm_velocity_control(const struct device *dev, float vel)
     }
     motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
 
+    const float protocol_vel = vel * 0.01745329252F;
     uint32_t vel_bits;
-    memcpy(&vel_bits, &vel, sizeof(vel_bits));
+    memcpy(&vel_bits, &protocol_vel, sizeof(vel_bits));
     k_spinlock_key_t key = k_spin_lock(&data->lock);
     sys_put_le32(vel_bits, data->motor_data.tx_data);
     k_spin_unlock(&data->lock, key);

@@ -364,7 +364,7 @@ static int motor_lk_set_torque(const struct device *dev, float torque)
 	return motor_lk_multi_torque_control(dev, (int16_t)lroundf(CLAMP(current, -limit, limit)));
 }
 
-/** @brief 将输出轴速度（rpm）换算为单电机速度给定（°/s）。 */
+/** @brief 将输出轴角速度（degree/s）换算为单电机速度给定（°/s）。 */
 static int motor_lk_set_speed(const struct device *dev, float speed)
 {
 	const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
@@ -372,11 +372,11 @@ static int motor_lk_set_speed(const struct device *dev, float speed)
 	if (config->motor_type == MOTOR_LK_TYPE_MS || config->control_mode != MOTOR_LK_MODE_SINGLE_CONTROL) {
 		return -ENOTSUP;
 	}
-	const float target_speed = speed * 6.0F;
+	const float target_speed = CLAMP(speed, config->common.speed_min, config->common.speed_max);
 	return motor_lk_single_speed_control(dev, CLAMP(target_speed, -32768.0F, 32767.0F), 0);
 }
 
-/** @brief 缓存单电机多圈绝对位置给定，入参为输出轴角度（°）。 */
+/** @brief 缓存单电机多圈绝对位置给定，入参为输出轴角度（degree）。 */
 static int motor_lk_set_position(const struct device *dev, float position)
 {
 	const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
@@ -384,11 +384,12 @@ static int motor_lk_set_position(const struct device *dev, float position)
 	if (config->motor_type == MOTOR_LK_TYPE_MS || config->control_mode != MOTOR_LK_MODE_SINGLE_CONTROL) {
 		return -ENOTSUP;
 	}
-	motor_lk_single_multi_turn_position_control_1(dev, position);
+	motor_lk_single_multi_turn_position_control_1(
+		dev, CLAMP(position, config->common.position_min, config->common.position_max));
 	return 0;
 }
 
-/** @brief 报告输出轴角度（°）、转速（rpm）、可换算的扭矩（N·m）和温度（°C）。 */
+/** @brief 报告输出轴角度（degree）、角速度（degree/s）、可换算扭矩（N·m）和温度（°C）。 */
 static void motor_lk_get_report(const struct device *dev, motor_report_t *report)
 {
 	const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
@@ -407,7 +408,7 @@ static void motor_lk_get_report(const struct device *dev, motor_report_t *report
 		report->valid_mask |= MOTOR_REPORT_VALID_ANGLE;
 	}
 	if (motor_rx_has(rx, MOTOR_RX_VALID_SPEED)) {
-		report->speed = (float)rx->speed / 6.0F / config->common.gear_ratio;
+		report->speed = (float)rx->speed / config->common.gear_ratio;
 		report->valid_mask |= MOTOR_REPORT_VALID_SPEED;
 	}
 	if (motor_rx_has(rx, MOTOR_RX_VALID_TORQUE_CURRENT) &&
@@ -435,8 +436,16 @@ const motor_lk_single_data_t *motor_lk_get_single_data(const struct device *dev)
 	return data->single_data;
 }
 
+int motor_lk_set_current_raw(const struct device *dev, int16_t current)
+{
+	const motor_lk_config_t *config = dev->config;
+	if (config->motor_type == MOTOR_LK_TYPE_MS) {
+		return -ENOTSUP;
+	}
+	return motor_lk_multi_torque_control(dev, current);
+}
+
 const motor_driver_api_t motor_lk_can_api = {
-    .set_torque_current = motor_lk_multi_torque_control,
     .is_online = motor_lk_can_get_heartbeat_status,
     .get_rx_data = motor_lk_can_get_rxdata,
 	.clear_error = motor_lk_clearerror,
@@ -521,7 +530,7 @@ static int motor_lk_can_init(const struct device *dev)
 			.gear_ratio = (uint8_t)DT_INST_PROP(inst, gear_ratio),                              \
 			.position_min = (float)INT32_MIN / (100.0F * DT_INST_PROP(inst, gear_ratio)), \
 			.position_max = (float)INT32_MAX / (100.0F * DT_INST_PROP(inst, gear_ratio)), \
-			.speed_min = -32768.0F / 6.0F, .speed_max = 32767.0F / 6.0F, \
+			.speed_min = -32768.0F / (float)DT_INST_PROP(inst, gear_ratio), .speed_max = 32767.0F / (float)DT_INST_PROP(inst, gear_ratio), \
 			.torque_max = MOTOR_LK_CURRENT_LIMIT(inst) * (float)DT_INST_PROP(inst, torque_per_current_unit_micro_nm) / 1000000.0F * (float)DT_INST_PROP(inst, gear_ratio), \
 			.torque_min = -MOTOR_LK_CURRENT_LIMIT(inst) * (float)DT_INST_PROP(inst, torque_per_current_unit_micro_nm) / 1000000.0F * (float)DT_INST_PROP(inst, gear_ratio), \
 		},                                                                                     \

@@ -51,6 +51,9 @@ typedef struct motor_lk_single_data {
 const motor_lk_single_data_t *motor_lk_get_single_data(const struct device *dev);
 int motor_lk_can_heartbeat_probe(const struct device *dev);
 
+/** Cache a raw LK broadcast current command in protocol units (MG/MF/MH only). */
+int motor_lk_set_current_raw(const struct device *dev, int16_t current);
+
 /* 参数写入 RAM，掉电丢失。返回值为 CAN 发送提交结果。 */
 int motor_lk_writeparam_anglepid(const struct device *dev, int16_t angle_kp, int16_t angle_ki,
 				int16_t angle_kd);

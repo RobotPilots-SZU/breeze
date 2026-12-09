@@ -9,16 +9,12 @@
 
 LOG_MODULE_REGISTER(app, LOG_LEVEL_INF);
 
-struct sample_motor {
-    const struct device *dev;
-    bool needs_enable;
-};
 
-static const sample_motor motors[] = {
-    { DEVICE_DT_GET(DT_NODELABEL(chassis_fl)), false },
-    { DEVICE_DT_GET(DT_NODELABEL(chassis_fr)), false },
-    { DEVICE_DT_GET(DT_NODELABEL(arm_joint1)), false },
-    { DEVICE_DT_GET(DT_NODELABEL(arm_joint2)), true },
+static const device* motors[] = {
+    DEVICE_DT_GET(DT_NODELABEL(chassis_fl)),
+    DEVICE_DT_GET(DT_NODELABEL(chassis_fr)),
+    DEVICE_DT_GET(DT_NODELABEL(arm_joint1)),
+    DEVICE_DT_GET(DT_NODELABEL(arm_joint2))
 };
 
 /* The generic torque API uses output-shaft N·m for all motors. */
@@ -39,7 +35,7 @@ static void log_feedback(const struct device *dev)
         LOG_INF("%s angle=%.2f deg", dev->name, (double)report.angle);
     }
     if ((report.valid_mask & MOTOR_REPORT_VALID_SPEED) != 0U) {
-        LOG_INF("%s speed=%.2f rpm", dev->name, (double)report.speed);
+        LOG_INF("%s speed=%.2f deg/s", dev->name, (double)report.speed);
     }
     if ((report.valid_mask & MOTOR_REPORT_VALID_TORQUE) != 0U) {
         LOG_INF("%s torque=%.2f N m", dev->name, (double)report.torque);
@@ -52,36 +48,29 @@ static void log_feedback(const struct device *dev)
 int main(void)
 {
     for (const auto &motor : motors) {
-        if (!device_is_ready(motor.dev)) {
-            LOG_ERR("Motor %s is not ready", motor.dev->name);
+        if (!device_is_ready(motor)) {
+            LOG_ERR("Motor %s is not ready", motor->name);
             return -ENODEV;
         }
 
-        int ret = motor_set_torque(motor.dev, 0.0f);
+        int ret = motor_set_torque(motor, 0.0f);
         if (ret < 0) {
-            LOG_ERR("Motor %s cannot accept a command: %d", motor.dev->name, ret);
+            LOG_ERR("Motor %s cannot accept a command: %d", motor->name, ret);
             return ret;
         }
 
-        if (motor.needs_enable) {
-            ret = motor_enable(motor.dev);
-            if (ret < 0) {
-                LOG_ERR("Failed to enable motor %s: %d", motor.dev->name, ret);
-                return ret;
-            }
-        }
     }
 
     float phase = 0.0f;
     while (true) {
         float wave = sinf(phase);
         for (const auto &motor : motors) {
-            int ret = motor_set_torque(motor.dev, torque_amplitude * wave);
+            int ret = motor_set_torque(motor, torque_amplitude * wave);
             if (ret < 0) {
-                LOG_ERR("Failed to command motor %s: %d", motor.dev->name, ret);
+                LOG_ERR("Failed to command motor %s: %d", motor->name, ret);
                 return ret;
             }
-            log_feedback(motor.dev);
+            log_feedback(motor);
         }
 
         phase += phase_step;

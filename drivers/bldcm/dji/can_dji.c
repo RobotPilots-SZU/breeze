@@ -9,6 +9,7 @@
 #define DT_DRV_COMPAT rp_dji_can_motor
 
 #include "dji_protocol.h"
+#include <drivers/bldcm/bldcm_dji.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/sys/util_macro.h>
 #include <errno.h>
@@ -140,8 +141,12 @@ static int motor_dji_can_tx_fillbuffer_handler(struct can_frame *frame, void *us
  * @param bus_current 协议原始转矩电流给定值。
  * @return 0；调用者负责限制给定值范围。
  */
-static int motor_dji_can_control(const struct device *dev, int16_t bus_current)
+int motor_dji_set_current_raw(const struct device *dev, int16_t bus_current)
 {
+	const motor_dji_config_t *config = dev->config;
+	if (config->control_mode != MOTOR_DJI_CONTROL_TORQUE) {
+		return -ENOTSUP;
+	}
     motor_dji_data_t *data = dev->data;
     k_spinlock_key_t key = k_spin_lock(&data->lock);
     data->motor_data.tx_data[0] = (uint8_t)((bus_current >> 8) & 0xFF);
@@ -158,8 +163,8 @@ static const motor_config_t *motor_dji_get_config(const struct device *dev)
 
 static uint32_t motor_dji_get_capabilities(const struct device *dev)
 {
-    ARG_UNUSED(dev);
-    return MOTOR_CAP_TORQUE;
+	const motor_dji_config_t *config = dev->config;
+	return config->control_mode == MOTOR_DJI_CONTROL_TORQUE ? MOTOR_CAP_TORQUE : 0U;
 }
 
 /** @brief 用驱动的线性模型将输出轴扭矩（N·m）换算为协议电流给定。 */
@@ -209,13 +214,16 @@ static inline float motor_dji_current_limit(const motor_dji_config_t* config)
 static int motor_dji_set_torque(const struct device *dev, float torque)
 {
     const motor_dji_config_t *config = (const motor_dji_config_t *)dev->config;
+	if (config->control_mode != MOTOR_DJI_CONTROL_TORQUE) {
+		return -ENOTSUP;
+	}
 
     __ASSERT(isfinite(torque), "Infinite torque");
 
 	float bus_current = motor_dji_torque_to_current(config, torque);
     const float current_limit = motor_dji_current_limit(config);
     bus_current = CLAMP(bus_current, -current_limit, current_limit);
-    return motor_dji_can_control(dev, (int16_t)lroundf(bus_current));
+    return motor_dji_set_current_raw(dev, (int16_t)lroundf(bus_current));
 }
 
 
@@ -307,7 +315,7 @@ static int motor_dji_can_get_heartbeat_status(const struct device *dev)
     return motor_dji_update_heartbeat_status(dev);
 }
 
-/** @brief 报告输出轴角度（°）、转速（rpm）、估算扭矩（N·m）和有效的温度（°C）。 */
+/** @brief 报告输出轴角度（degree）、角速度（degree/s）、估算扭矩（N·m）和有效的温度（°C）。 */
 static void motor_dji_get_report(const struct device *dev, motor_report_t *report)
 {
     motor_dji_data_t *data = (motor_dji_data_t *)dev->data;
@@ -325,7 +333,7 @@ static void motor_dji_get_report(const struct device *dev, motor_report_t *repor
         report->valid_mask |= MOTOR_REPORT_VALID_ANGLE;
     }
     if (motor_rx_has(rx, MOTOR_RX_VALID_SPEED)) {
-        report->speed = (float)rx->speed / config->common.gear_ratio;
+		report->speed = (float)rx->speed * 6.0F / config->common.gear_ratio;
         report->valid_mask |= MOTOR_REPORT_VALID_SPEED;
     }
     if (motor_rx_has(rx, MOTOR_RX_VALID_TORQUE_CURRENT)) {
@@ -347,7 +355,6 @@ static void motor_dji_get_status(const struct device *dev, motor_status_t *statu
 }
 
 static const motor_driver_api_t motor_dji_can_api = {
-    .set_torque_current = motor_dji_can_control,
     .is_online = motor_dji_can_get_heartbeat_status,
     .get_rx_data = motor_dji_can_get_rxdata,
     .clear_error = NULL,
@@ -445,8 +452,8 @@ static int motor_dji_can_init(const struct device *dev)
         .common = { \
             .encoder_cpr = (uint16_t)DT_INST_PROP(inst, encoder_cpr), \
             .gear_ratio = (uint8_t)DT_INST_PROP(inst, gear_ratio), \
-            .speed_min = (float)INT16_MIN / DT_INST_PROP(inst, gear_ratio), \
-            .speed_max = (float)INT16_MAX / DT_INST_PROP(inst, gear_ratio), \
+			.speed_min = (float)INT16_MIN * 6.0F / DT_INST_PROP(inst, gear_ratio), \
+			.speed_max = (float)INT16_MAX * 6.0F / DT_INST_PROP(inst, gear_ratio), \
             .torque_min = -MOTOR_DJI_TORQUE_MAX(inst) * (float)DT_INST_PROP(inst, gear_ratio), \
             .torque_max = MOTOR_DJI_TORQUE_MAX(inst) * (float)DT_INST_PROP(inst, gear_ratio), \
         }, \

@@ -242,8 +242,7 @@ static uint32_t motor_dm_get_capabilities(const struct device *dev)
 	const motor_dm_config_t *config = (const motor_dm_config_t *)dev->config;
 	switch (config->control_mode) {
 	case MOTOR_DM_MODE_MIT:
-		// MIT 模式对于通用api只认为能发扭矩. 如果需要使用位控/速控, 直接走dm特化api.
-		return MOTOR_CAP_TORQUE;
+		return MOTOR_CAP_TORQUE | MOTOR_CAP_IMPEDANCE;
 	case MOTOR_DM_MODE_POSITION_SPEED:
 		return MOTOR_CAP_POSITION;
 	case MOTOR_DM_MODE_SPEED:
@@ -267,35 +266,56 @@ static int motor_dm_set_torque(const struct device *dev, float torque)
 	return 0;
 }
 
-/** @brief 将输出轴速度（rpm）换算为协议速度（rad/s），仅用于纯速度模式。 */
+/** @brief 提交输出轴角速度（degree/s），仅用于纯速度模式。 */
 static int motor_dm_set_speed(const struct device *dev, float speed)
 {
 	const motor_dm_config_t *config = (const motor_dm_config_t *)dev->config;
 	__ASSERT(isfinite(speed), "Invalid speed");
-	const float motor_speed = speed * (float)config->common.gear_ratio * 0.10471975512F;
 	if (config->control_mode == MOTOR_DM_MODE_SPEED) {
-		motor_dm_velocity_control(dev, CLAMP(motor_speed, config->parameter_limits.velocity_min, config->parameter_limits.velocity_max));
+		motor_dm_velocity_control(dev,
+			CLAMP(speed, config->common.speed_min, config->common.speed_max) *
+			(float)config->common.gear_ratio);
 		return 0;
 	}
 	return -ENOTSUP;
 }
 
-/** @brief 将输出轴位置（°）换算为协议位置（rad），速度上限取配置值。 */
+/** @brief 提交输出轴位置（degree），速度上限取配置值。 */
 static int motor_dm_set_position(const struct device *dev, float output_position)
 {
 	const motor_dm_config_t *config = (const motor_dm_config_t *)dev->config;
 	__ASSERT(isfinite(output_position), "Invalid position");
-	/* output_position is in degrees; motor_position is in radians. */
-	const float motor_position = output_position * (float)config->common.gear_ratio * 0.01745329252F;
-	const float position = CLAMP(motor_position, config->parameter_limits.position_min, config->parameter_limits.position_max);
 	if (config->control_mode == MOTOR_DM_MODE_POSITION_SPEED) {
-		motor_dm_position_velocity_control(dev, position, config->parameter_limits.velocity_max);
+		motor_dm_position_velocity_control(dev,
+			CLAMP(output_position, config->common.position_min, config->common.position_max) *
+			(float)config->common.gear_ratio,
+			config->common.speed_max * (float)config->common.gear_ratio);
 		return 0;
 	}
 	return -ENOTSUP;
 }
 
-/** @brief 按配置的传动比报告输出轴位置（°）、转速（rpm）、扭矩（N·m）和线圈温度（°C）。 */
+static int motor_dm_set_impedance(const struct device *dev, const motor_impedance_command_t *command)
+{
+	const motor_dm_config_t *config = dev->config;
+	if (command == NULL || !isfinite(command->position) || !isfinite(command->velocity) ||
+	    !isfinite(command->kp) || !isfinite(command->kd) || !isfinite(command->torque_ff)) {
+		return -EINVAL;
+	}
+	if (config->control_mode != MOTOR_DM_MODE_MIT) {
+		return -ENOTSUP;
+	}
+	const float ratio = (float)config->common.gear_ratio;
+	motor_dm_encode_mit_command(dev,
+		CLAMP(command->position, config->common.position_min, config->common.position_max) * ratio,
+		CLAMP(command->velocity, config->common.speed_min, config->common.speed_max) * ratio,
+		CLAMP(command->kp * 57.295779513F / (ratio * ratio), config->parameter_limits.kp_min, config->parameter_limits.kp_max),
+		CLAMP(command->kd * 57.295779513F / (ratio * ratio), config->parameter_limits.kd_min, config->parameter_limits.kd_max),
+		CLAMP(command->torque_ff / ratio, config->parameter_limits.torque_min, config->parameter_limits.torque_max));
+	return 0;
+}
+
+/** @brief 按配置的传动比报告输出轴位置（degree）、角速度（degree/s）、扭矩（N·m）和线圈温度（°C）。 */
 static void motor_dm_get_report(const struct device *dev, motor_report_t *report)
 {
 	const motor_dm_config_t *config = (const motor_dm_config_t *)dev->config;
@@ -313,10 +333,8 @@ static void motor_dm_get_report(const struct device *dev, motor_report_t *report
 		/* A concurrent timeout may have cleared the snapshot after the online check. */
 		return;
 	}
-	report->angle = rx->specific_data.dm.position * 57.295779513F /
-					config->common.gear_ratio;
-	report->speed = rx->specific_data.dm.velocity * 9.549296586F /
-					config->common.gear_ratio;
+	report->angle = rx->specific_data.dm.position / config->common.gear_ratio;
+	report->speed = rx->specific_data.dm.velocity / config->common.gear_ratio;
 	report->torque = rx->specific_data.dm.torque * config->common.gear_ratio;
 	report->temp = rx->specific_data.dm.motor_temp;
 	report->valid_mask = MOTOR_REPORT_VALID_ANGLE | MOTOR_REPORT_VALID_SPEED |
@@ -330,7 +348,6 @@ static void motor_dm_get_status(const struct device *dev, motor_status_t *status
 
 const motor_driver_api_t motor_dm_can_api = {
     .is_online = motor_dm_can_get_heartbeat_status,
-	.set_torque_current = NULL,
     .get_rx_data = motor_dm_can_get_rxdata,
 	.clear_error = motor_dm_clear_error,
 	.disable = motor_dm_disable,
@@ -341,6 +358,7 @@ const motor_driver_api_t motor_dm_can_api = {
 	.set_torque = motor_dm_set_torque,
 	.set_speed = motor_dm_set_speed,
 	.set_position = motor_dm_set_position,
+	.set_impedance = motor_dm_set_impedance,
 	.get_report = motor_dm_get_report,
 	.get_status = motor_dm_get_status,
 };
@@ -431,8 +449,8 @@ static int motor_dm_can_init(const struct device *dev)
 			.angle_reference = MOTOR_ANGLE_DEVICE_ZERO, \
 			.position_min = -(float)(int32_t)DT_INST_PROP(inst, position_limit) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / (float)DT_INST_PROP(inst, gear_ratio), \
 			.position_max = (float)(int32_t)DT_INST_PROP(inst, position_limit) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / (float)DT_INST_PROP(inst, gear_ratio), \
-			.speed_min = -(float)(int32_t)DT_INST_PROP(inst, velocity_limit) / MOTOR_DM_LIMIT_SCALE * 9.549296586F / (float)DT_INST_PROP(inst, gear_ratio), \
-			.speed_max = (float)(int32_t)DT_INST_PROP(inst, velocity_limit) / MOTOR_DM_LIMIT_SCALE * 9.549296586F / (float)DT_INST_PROP(inst, gear_ratio), \
+			.speed_min = -(float)(int32_t)DT_INST_PROP(inst, velocity_limit) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / (float)DT_INST_PROP(inst, gear_ratio), \
+			.speed_max = (float)(int32_t)DT_INST_PROP(inst, velocity_limit) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / (float)DT_INST_PROP(inst, gear_ratio), \
 			.torque_min = -(float)(int32_t)DT_INST_PROP(inst, torque_limit) / MOTOR_DM_LIMIT_SCALE * (float)DT_INST_PROP(inst, gear_ratio), \
 			.torque_max = (float)(int32_t)DT_INST_PROP(inst, torque_limit) / MOTOR_DM_LIMIT_SCALE * (float)DT_INST_PROP(inst, gear_ratio), \
 		},                                                                                     \

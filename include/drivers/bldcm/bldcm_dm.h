@@ -43,7 +43,7 @@ int motor_dm_store(const struct device *dev, uint8_t register_address);
 /* 将当前位置保存为零点。 */
 int motor_dm_save_zero_pos(const struct device *dev);
 
-/* 更新对应控制模式的周期发送缓冲区，位置和速度使用电机端的 rad 和 rad/s。 */
+/* DM 控制接口的位置和角速度使用电机侧 degree、degree/s；扭矩为 N·m，kp/kd 为固件协议增益。 */
 void motor_dm_encode_mit_command(const struct device *dev, float pos, float vel,
                                 float position_kp, float position_kd, float torque);
 /* vel 为梯形速度曲线的最高速度。 */
