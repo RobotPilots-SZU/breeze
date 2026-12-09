@@ -16,8 +16,7 @@
 #include <zephyr/sys/slist.h>
 
 
-static int motor_lk_update_heartbeat_status(const struct device *dev);
-int motor_lk_can_heartbeat_probe(const struct device *dev);
+static bool motor_lk_update_heartbeat_status(const struct device *dev);
 
 static void motor_lk_update_angle(const motor_lk_config_t *config, motor_lk_data_t *data)
 {
@@ -50,9 +49,8 @@ static void motor_lk_hb_work_handler(struct k_work *work)
 	/* The return value is the current online state; the update is the purpose here. */
 	(void)motor_lk_update_heartbeat_status(data->dev_self);
 	int ret = k_work_schedule(&data->hb_work, K_MSEC(CONFIG_BLDCM_HEARTBEAT_POLL_PERIOD_MS));
-	if (ret < 0) {
-		LOG_ERR("Failed to schedule heartbeat check: %d", ret);
-	}
+	__ASSERT(ret >= 0, "Failed to reschedule heartbeat check: %d", ret);
+	ARG_UNUSED(ret);
 }
 #endif
 
@@ -76,7 +74,7 @@ static void motor_lk_can_rx_handler(const struct can_frame *frame, void *user_da
 	if (encoder_frame &&
 	    ((uint16_t)frame->data[6] | ((uint16_t)frame->data[7] << 8)) >= config->common.encoder_cpr)
 	{
-		LOG_WRN_RATELIMIT_RATE(1000, "Encoder value outside configured range (CAN ID 0x%03x)", frame->id);
+		/* An out-of-range encoder cannot contribute to angle or heartbeat. */
 		return;
 	}
 
@@ -89,10 +87,11 @@ static void motor_lk_can_rx_handler(const struct can_frame *frame, void *user_da
 	if (config->control_mode == MOTOR_LK_MODE_MULTI_TORQUE) {
 		ret = motor_lk_multicontrol_iq(data, frame);
 	} else {
+		__ASSERT(data->single_data != NULL, "Missing LK single-motor data");
 		switch (frame->data[0]) {
 		case READ_MOTOR_STATE1:
 		case CLEAR_MOTOR_ERROR:
-			ret = motor_lk_read_state_1(data, frame);
+			motor_lk_read_state_1(data, frame);
 			break;
 		case READ_MOTOR_STATE2:
 		case OPEN_LOOP_CONTROL:
@@ -104,42 +103,40 @@ static void motor_lk_can_rx_handler(const struct can_frame *frame, void *user_da
 		case SINGLE_POSITION_CONTROL2:
 		case INCRE_POSITION_CONTROL1:
 		case INCRE_POSITION_CONTROL2:
-			ret = motor_lk_read_state_2(data, frame, config);
+			motor_lk_read_state_2(data, frame, config);
 			break;
 		case READ_MOTOR_STATE3:
 			ret = motor_lk_read_state_3(data, frame, config);
 			break;
 		case READ_BRAKE_STATE:
-			ret = motor_lk_read_brake_state(data, frame);
+			motor_lk_read_brake_state(data, frame);
 			break;
 		case READ_CONTROL_PARAM:
-			ret = motor_lk_read_control_parameter(data, frame, config);
+			ret = motor_lk_read_control_parameter(data, frame);
 			break;
 		case READ_ENCODER:
-			ret = motor_lk_read_encoder(data, frame, config);
+			motor_lk_read_encoder(data, frame);
 			break;
 		case READ_MULTI_ENCODER:
-			ret = motor_lk_read_multi_turn_encoder(data, frame, config);
+			motor_lk_read_multi_turn_encoder(data, frame);
 			break;
 		case READ_SINGLE_ENCODER:
-			ret = motor_lk_read_single_turn_encoder(data, frame, config);
+			motor_lk_read_single_turn_encoder(data, frame);
 			break;
 		case SET_ENCODER_ZERO:
-			ret = motor_lk_set_encoder_zero(data, frame);
+			motor_lk_set_encoder_zero(data, frame);
 			break;
 		case SET_ENCODER_SELF:
-			ret = motor_lk_set_encoder_position(data, frame);
+			/* The acknowledgement only echoes the command; there is no new data. */
 			break;
 		default:
-			LOG_WRN_RATELIMIT_RATE(1000, "Unknown LK response command: 0x%02x", frame->data[0]);
 			ret = -EINVAL;
 			break;
 		}
 	}
 	if (ret != 0)
 	{
-		/* The parser (or unknown-command branch) reported the error.  Do not
-		 * count an unrecognized or invalid response as a heartbeat. */
+		/* Unrecognized or invalid replies do not establish a heartbeat. */
 		k_spin_unlock(&data->lock, key);
 		return;
 	}
@@ -226,9 +223,8 @@ static int motor_lk_can_register_motor(const struct device *dev)
 	if (tx_ret < 0) {
 #if defined(CONFIG_CAN_RX_MANAGER)
 		int rollback_ret = can_rx_manager_unregister(config->rx_mgr, rx_ret);
-		if (rollback_ret < 0) {
-			LOG_ERR("RX registration rollback failed: %d", rollback_ret);
-		}
+		__ASSERT(rollback_ret >= 0, "RX registration rollback failed: %d", rollback_ret);
+		ARG_UNUSED(rollback_ret);
 #endif
 		return tx_ret;
 	}
@@ -246,7 +242,7 @@ static int motor_lk_can_register_motor(const struct device *dev)
  */
 int motor_lk_can_heartbeat_probe(const struct device *dev)
 {
-	const motor_lk_config_t *config = dev->config;
+	const motor_lk_config_t *config = motor_lk_config(dev);
 
 	// uint64_t now_probe_tick = (uint64_t)k_uptime_get();
 
@@ -271,27 +267,22 @@ int motor_lk_can_heartbeat_probe(const struct device *dev)
  * 			注意，probe_tick的值可能是在心跳主动探测时更新，也可能是在发送填充中更新
  *
  * @param dev
- * @return int
+ * @return Whether the motor is online.
  */
-static int motor_lk_update_heartbeat_status(const struct device *dev)
+static bool motor_lk_update_heartbeat_status(const struct device *dev)
 {
 	motor_lk_data_t *data = dev->data;
 	k_spinlock_key_t key = k_spin_lock(&data->lock);
 	uint64_t last_tick = data->motor_data.heartbeat_status.heartbeat_timestamp;
 	uint64_t current_tick = (uint64_t)k_uptime_get();
-	bool timed_out = false;
 	if (data->motor_data.heartbeat_status.is_alive &&
 	    current_tick - last_tick > CONFIG_BLDCM_HEARTBEAT_OFFLINE_TIMEOUT_MS) {
+		/* The application sees the timeout through is_online/get_status. */
 		data->motor_data.heartbeat_status.is_alive = false;
 		memset(&data->motor_data.rx_data, 0, sizeof(data->motor_data.rx_data));
-		timed_out = true;
 	}
 	bool alive = data->motor_data.heartbeat_status.is_alive;
 	k_spin_unlock(&data->lock, key);
-	if (timed_out) {
-		LOG_WRN("Motor %s offline: no feedback for %llu ms", dev->name,
-			(unsigned long long)(current_tick - last_tick));
-	}
 	return alive;
 }
 
@@ -364,7 +355,7 @@ static int motor_lk_set_speed(const struct device *dev, float speed)
 		return -ENOTSUP;
 	}
 	const float target_speed = speed * 6.0F;
-	return single_speed_control(dev, CLAMP(target_speed, -32768.0F, 32767.0F), 0);
+	return motor_lk_single_speed_control(dev, CLAMP(target_speed, -32768.0F, 32767.0F), 0);
 }
 
 static int motor_lk_set_position(const struct device *dev, float position)
@@ -374,7 +365,8 @@ static int motor_lk_set_position(const struct device *dev, float position)
 	if (config->motor_type == MOTOR_LK_TYPE_MS || config->control_mode != MOTOR_LK_MODE_SINGLE_CONTROL) {
 		return -ENOTSUP;
 	}
-	return single_multi_turn_position_control_1(dev, position);
+	motor_lk_single_multi_turn_position_control_1(dev, position);
+	return 0;
 }
 
 static void motor_lk_get_report(const struct device *dev, motor_report_t *report)
@@ -382,7 +374,7 @@ static void motor_lk_get_report(const struct device *dev, motor_report_t *report
 	const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
 	motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
 	memset(report, 0, sizeof(*report));
-	if (motor_lk_can_get_heartbeat_status(dev) <= 0) {
+	if (!motor_lk_update_heartbeat_status(dev)) {
 		/* An empty valid mask tells the caller that offline feedback is unavailable. */
 		return;
 	}
@@ -412,40 +404,16 @@ static void motor_lk_get_report(const struct device *dev, motor_report_t *report
 
 static void motor_lk_get_status(const struct device *dev, motor_status_t *status)
 {
-	status->online = motor_lk_can_get_heartbeat_status(dev) > 0;
+	status->online = motor_lk_update_heartbeat_status(dev);
 }
 
-static const motor_lk_single_data_t *motor_lk_can_get_single_data(const struct device *dev)
+const motor_lk_single_data_t *motor_lk_get_single_data(const struct device *dev)
 {
+	__ASSERT(dev != NULL && dev->api == &motor_lk_can_api, "Expected an LK motor device");
 	motor_lk_data_t *data = dev->data;
 
 	return data->single_data;
 }
-
-const lk_special_api_t motor_lk_can_special_api = {
-	.get_single_motor_data = motor_lk_can_get_single_data,
-	.single_open_loop_control = motor_lk_single_open_loop_control,
-	.single_torque_control = motor_lk_single_torque_control,
-	.single_speed_control = motor_lk_single_speed_control,
-	.single_multi_turn_position_control_1 = motor_lk_single_multi_turn_position_control_1,
-	.single_multi_turn_position_control_2 = motor_lk_single_multi_turn_position_control_2,
-	.single_single_turn_position_control_1 = motor_lk_single_single_turn_position_control_1,
-	.single_single_turn_position_control_2 = motor_lk_single_single_turn_position_control_2,
-	.single_incremental_position_control_1 = motor_lk_single_incremental_position_control_1,
-	.single_incremental_position_control_2 = motor_lk_single_incremental_position_control_2,
-	.multi_speed_control = motor_lk_multi_speed_control,
-	.multi_position_control = motor_lk_multi_position_control,
-	.multi_mixed_control = motor_lk_multi_mixed_control,
-	.write_parameter_anglepid = motor_lk_writeparam_anglepid,
-	.write_parameter_speedpid = motor_lk_writeparam_speedpid,
-	.write_parameter_currentpid = motor_lk_writeparam_currentpid,
-	.write_parameter_torquelimit = motor_lk_writeparam_torquelimit,
-	.write_parameter_speedlimit = motor_lk_writeparam_speedlimit,
-	.write_parameter_anglelimit = motor_lk_writeparam_anglelimit,
-	.write_parameter_currentramp = motor_lk_writeparam_currentramp,
-	.write_parameter_speedramp = motor_lk_writeparam_speedramp,
-};
-
 
 const motor_driver_api_t motor_lk_can_api = {
     .set_torque_current = motor_lk_multi_torque_control,
@@ -462,7 +430,6 @@ const motor_driver_api_t motor_lk_can_api = {
 	.set_position = motor_lk_set_position,
 	.get_report = motor_lk_get_report,
 	.get_status = motor_lk_get_status,
-	.lk_api = &motor_lk_can_special_api,
 };
 
 /**
@@ -474,13 +441,11 @@ const motor_driver_api_t motor_lk_can_api = {
 static int motor_lk_can_init(const struct device *dev)
 {
 	const motor_lk_config_t *config = dev->config;
-	motor_lk_data_t *data = dev->data;
 
 	__ASSERT(device_is_ready(config->can_dev), "CAN device not ready");
 
 	int start_ret = can_start(config->can_dev);
 	if ((start_ret < 0) && (start_ret != -EALREADY)) {
-		LOG_ERR("Failed to start CAN device, error: %d", start_ret);
 		return start_ret;
 	}
 
@@ -497,12 +462,11 @@ static int motor_lk_can_init(const struct device *dev)
 	}
 
 #if defined(CONFIG_BLDCM_HEARTBEAT_AUTOCHECK)
+	motor_lk_data_t *data = dev->data;
 	data->dev_self = dev;
 	k_work_init_delayable(&data->hb_work, motor_lk_hb_work_handler);
 	ret = k_work_schedule(&data->hb_work, K_MSEC(CONFIG_BLDCM_HEARTBEAT_POLL_PERIOD_MS));
-	if (ret < 0) {
-		LOG_ERR("Failed to schedule heartbeat check: %d", ret);
-	}
+	__ASSERT(ret >= 0, "Failed to schedule heartbeat check: %d", ret);
 #endif
 
 	return 0;
@@ -536,8 +500,8 @@ static int motor_lk_can_init(const struct device *dev)
 		.common = {                                                                             \
 			.encoder_cpr = (uint16_t)DT_INST_PROP(inst, encoder_cpr), \
 			.gear_ratio = (uint8_t)DT_INST_PROP(inst, gear_ratio),                              \
-			.position_min = INT32_MIN / (100.0 * DT_INST_PROP(inst, gear_ratio)), \
-			.position_max = INT32_MAX / (100.0 * DT_INST_PROP(inst, gear_ratio)), \
+			.position_min = (float)INT32_MIN / (100.0F * DT_INST_PROP(inst, gear_ratio)), \
+			.position_max = (float)INT32_MAX / (100.0F * DT_INST_PROP(inst, gear_ratio)), \
 			.speed_min = -32768.0F / 6.0F, .speed_max = 32767.0F / 6.0F, \
 			.torque_max = MOTOR_LK_CURRENT_LIMIT(inst) * (float)DT_INST_PROP(inst, torque_per_current_unit_micro_nm) / 1000000.0F * (float)DT_INST_PROP(inst, gear_ratio), \
 			.torque_min = -MOTOR_LK_CURRENT_LIMIT(inst) * (float)DT_INST_PROP(inst, torque_per_current_unit_micro_nm) / 1000000.0F * (float)DT_INST_PROP(inst, gear_ratio), \

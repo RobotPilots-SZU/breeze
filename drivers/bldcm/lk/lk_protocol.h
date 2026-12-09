@@ -139,14 +139,7 @@ typedef struct motor_lk_data_t {
  */
 static inline int motor_lk_multicontrol_iq(motor_lk_data_t *data, const struct can_frame *frame)
 {
-	if(data == NULL || frame == NULL) {
-		LOG_ERR("multicontrol Invalid arguments");
-		return -EINVAL;
-	}
-
-	int cmd_id = frame->data[0];
-	if (cmd_id != CLOSED_LOOP_CONTROL) {
-		LOG_ERR("cmd_id not match");
+	if (frame->data[0] != CLOSED_LOOP_CONTROL) {
 		return -EINVAL;
 	}
 
@@ -163,60 +156,29 @@ static inline int motor_lk_multicontrol_iq(motor_lk_data_t *data, const struct c
 
 /**
  * @brief 单电机控制模式读取电机状态1，可以获取电机的母线电压，电流以及电机错误状态
- * 		  解析失败会返回负值，成功会返回0并更新data中的rx_data
  *
  * @param data	电机设备的接收结构体指针
  * @param frame	接收到的CAN帧指针
- * @return int
  */
-static inline int motor_lk_read_state_1(motor_lk_data_t *data, const struct can_frame *frame)
+static inline void motor_lk_read_state_1(motor_lk_data_t *data, const struct can_frame *frame)
 {
-	if(data == NULL || frame == NULL) {
-		LOG_ERR("readstate Invalid arguments");
-		return -EINVAL;
-	}
-
-	int cmd_id = frame->data[0];
-	if (cmd_id != READ_MOTOR_STATE1 && cmd_id != CLEAR_MOTOR_ERROR) {
-		LOG_ERR("cmd_id not match");
-		return -EINVAL;
-	}
-
 	data->motor_data.rx_data.specific_data.lk.temp = (int8_t)(frame->data[1]);
 	data->motor_data.rx_data.specific_data.lk.bus_volt = (int16_t)(frame->data[3] << 8 | frame->data[2]);
 	data->motor_data.rx_data.specific_data.lk.bus_current = (int16_t)(frame->data[5] << 8 | frame->data[4]);
 	data->motor_data.rx_data.specific_data.lk.motor_state = (uint8_t)(frame->data[6]);
 	data->motor_data.rx_data.specific_data.lk.error_state = (uint8_t)(frame->data[7]);
 	data->motor_data.rx_data.valid_mask = (uint32_t)(MOTOR_RX_TYPE_LK);
-
-	return 0;
 }
 
 /**
  * @brief 单电机控制模式读取电机状态2，可以获取电机温度，速度，编码器值
- * 		  解析失败会返回负值，成功会返回0并更新data中的rx_data
  *
  * @param data
  * @param frame
  * @param config
- * @return int
  */
-static inline int motor_lk_read_state_2(motor_lk_data_t *data, const struct can_frame *frame, const motor_lk_config_t *config)
+static inline void motor_lk_read_state_2(motor_lk_data_t *data, const struct can_frame *frame, const motor_lk_config_t *config)
 {
-	if(data == NULL || frame == NULL || config == NULL) {
-		LOG_ERR("readstate2 Invalid arguments");
-		return -EINVAL;
-	}
-	int cmd_id = frame->data[0];
-	if (cmd_id != READ_MOTOR_STATE2 && cmd_id != OPEN_LOOP_CONTROL
-        && cmd_id != CLOSED_LOOP_CONTROL && cmd_id != CLOSED_SPEED_CONTROL
-        && cmd_id != MULTI_POSITION_CONTROL1 && cmd_id != MULTI_POSITION_CONTROL2
-        && cmd_id != SINGLE_POSITION_CONTROL1 && cmd_id != SINGLE_POSITION_CONTROL2
-        && cmd_id != INCRE_POSITION_CONTROL1 && cmd_id != INCRE_POSITION_CONTROL2) {
-		LOG_ERR("cmd_id not match");
-		return -EINVAL;
-	}
-
 	data->motor_data.rx_data.specific_data.lk.temp = (int8_t)(frame->data[1]);
 	data->motor_data.rx_data.speed = (int16_t)(frame->data[5] << 8 | frame->data[4]);
 	data->motor_data.rx_data.encoder = (uint16_t)(frame->data[7] << 8 | frame->data[6]);
@@ -235,7 +197,6 @@ static inline int motor_lk_read_state_2(motor_lk_data_t *data, const struct can_
 										 				 MOTOR_RX_VALID_TORQUE_CURRENT |
 										 				 MOTOR_RX_TYPE_LK);
 	}
-	return 0;
 }
 
 /**
@@ -249,23 +210,10 @@ static inline int motor_lk_read_state_2(motor_lk_data_t *data, const struct can_
  */
 static inline int motor_lk_read_state_3(motor_lk_data_t *data, const struct can_frame *frame, const motor_lk_config_t *config)
 {
-	if(data == NULL || frame == NULL || config == NULL) {
-		LOG_ERR("readstate3 Invalid arguments");
-		return -EINVAL;
-	}
-
 	// MS电机不支持READ_MOTOR_STATE3命令
 	if(config->motor_type == MOTOR_LK_TYPE_MS)
 	{
-		LOG_ERR("MS motor does not support readstate3");
-		return -EINVAL;
-	}
-
-	int cmd_id = frame->data[0];
-	if(cmd_id != READ_MOTOR_STATE3)
-	{
-		LOG_ERR("cmd_id not match");
-		return -EINVAL;
+		return -ENOTSUP;
 	}
 
 	data->motor_data.rx_data.specific_data.lk.temp = (int8_t)(frame->data[1]);
@@ -280,30 +228,15 @@ static inline int motor_lk_read_state_3(motor_lk_data_t *data, const struct can_
 
 /**
  * @brief 单电机控制模式读取刹车状态，可以获取抱闸器状态
- *        解析失败会返回负值，成功会返回0并更新data中的rx_data
  *
  * @param data
  * @param frame
- * @param config
- * @return int
  */
-static inline int motor_lk_read_brake_state(motor_lk_data_t *data, const struct can_frame *frame)
+static inline void motor_lk_read_brake_state(motor_lk_data_t *data, const struct can_frame *frame)
 {
-    if(data == NULL || frame == NULL) {
-        LOG_ERR("readbreak Invalid arguments");
-        return -EINVAL;
-    }
-
-    int cmd_id = frame->data[0];
-    if(cmd_id != READ_BRAKE_STATE)
-    {
-        LOG_ERR("cmd_id not match");
-        return -EINVAL;
-    }
     // 0 表示刹车启动，1表示刹车释放
     data->motor_data.rx_data.specific_data.lk.hold_brake_state = (uint8_t)(frame->data[1]);
     data->motor_data.rx_data.valid_mask = (uint32_t)(MOTOR_RX_TYPE_LK);
-    return 0;
 }
 
 /**
@@ -314,28 +247,10 @@ static inline int motor_lk_read_brake_state(motor_lk_data_t *data, const struct 
  * @param frame
  * @return int
  */
-static inline int motor_lk_read_control_parameter(motor_lk_data_t *data, const struct can_frame *frame, const motor_lk_config_t *config)
+static inline int motor_lk_read_control_parameter(motor_lk_data_t *data, const struct can_frame *frame)
 {
-    if(data == NULL || frame == NULL || config == NULL) {
-        LOG_ERR("readparam Invalid arguments");
-        return -EINVAL;
-    }
-
-    int cmd_id = frame->data[0];
-    if(cmd_id != READ_CONTROL_PARAM)
-    {
-        LOG_ERR("cmd_id not match");
-        return -EINVAL;
-    }
-    // 多电机控制下是用不到这个命令的，因此也不会分配内存
-    if (config->control_mode == MOTOR_LK_MODE_MULTI_TORQUE)
-    {
-        LOG_ERR("multicontrol mode does not support readparam");
-	    return -EINVAL;
-    }
-
-    data->single_data->control_param.control_parameter_id = (uint8_t)(frame->data[1]);
-    switch(data->single_data->control_param.control_parameter_id)
+    uint8_t parameter_id = frame->data[1];
+    switch (parameter_id)
     {
         case ANGLE_PID_PARAM:
             data->single_data->control_param.angle_pid_kp = (int16_t)(frame->data[3] << 8 | frame->data[2]);
@@ -380,73 +295,33 @@ static inline int motor_lk_read_control_parameter(motor_lk_data_t *data, const s
                                         ((uint32_t)frame->data[4]));
             break;
         default:
-            LOG_ERR("unknown control_parameter_id: %d", data->single_data->control_param.control_parameter_id);
             return -EINVAL;
     }
+    data->single_data->control_param.control_parameter_id = parameter_id;
     return 0;
 }
 
 /**
  * @brief 读取电机的编码器数据，包括原始位置，偏置。
- *        解析失败会返回负值，成功会返回0并更新data中的encoder_data
  *
  * @param data
  * @param frame
- * @param config
- * @return int
  */
-static inline int motor_lk_read_encoder(motor_lk_data_t *data, const struct can_frame *frame, const motor_lk_config_t *config)
+static inline void motor_lk_read_encoder(motor_lk_data_t *data, const struct can_frame *frame)
 {
-    if(data == NULL || frame == NULL || config == NULL) {
-        LOG_ERR("readencoder Invalid arguments");
-        return -EINVAL;
-    }
-
-    int cmd_id = frame->data[0];
-    if(cmd_id != READ_ENCODER)
-    {
-        LOG_ERR("cmd_id not match");
-        return -EINVAL;
-    }
-    if (config->control_mode == MOTOR_LK_MODE_MULTI_TORQUE) {
-	    LOG_ERR("multicontrol mode does not support readencoder");
-	    return -EINVAL;
-    }
-
 	data->single_data->encoder_data.encoder = (uint16_t)(frame->data[3] << 8 | frame->data[2]);
     data->single_data->encoder_data.encoder_raw = (uint16_t)(frame->data[5] << 8 | frame->data[4]);
     data->single_data->encoder_data.encoder_offset = (uint16_t)(frame->data[7] << 8 | frame->data[6]);
-    return 0;
 }
 
 /**
  * @brief 单电机控制模式下读取多圈角度值，单位是0.01°/LSB ，支持正负值，正值表示顺时针旋转，负值表示逆时针旋转
- *       解析失败会返回负值，成功会返回0并更新data中的motor_angle
  *
  * @param data
  * @param frame
- * @param config
- * @return int
  */
-static inline int motor_lk_read_multi_turn_encoder(motor_lk_data_t *data, const struct can_frame *frame, const motor_lk_config_t *config)
+static inline void motor_lk_read_multi_turn_encoder(motor_lk_data_t *data, const struct can_frame *frame)
 {
-    if (data == NULL || frame == NULL || config == NULL)
-    {
-        LOG_ERR("readmultiencoder Invalid arguments");
-        return -EINVAL;
-    }
-
-    int cmd_id = frame->data[0];
-    if (cmd_id != READ_MULTI_ENCODER)
-    {
-        LOG_ERR("cmd_id not match");
-        return -EINVAL;
-    }
-    if (config->control_mode == MOTOR_LK_MODE_MULTI_TORQUE) {
-        LOG_ERR("multicontrol mode does not support readmultiencoder");
-        return -EINVAL;
-    }
-
     data->single_data->motor_angle =
         ((int64_t)((uint64_t)frame->data[7] << 56) |
          (int64_t)((uint64_t)frame->data[6] << 48) |
@@ -456,8 +331,6 @@ static inline int motor_lk_read_multi_turn_encoder(motor_lk_data_t *data, const 
          (int64_t)((uint64_t)frame->data[2] << 16) |
          (int64_t)((uint64_t)frame->data[1] << 8)  |
          (int64_t)((uint64_t)frame->data[0]));
-    return 0;
-
 }
 
 /**
@@ -466,33 +339,13 @@ static inline int motor_lk_read_multi_turn_encoder(motor_lk_data_t *data, const 
  *
  * @param data
  * @param frame
- * @param config
- * @return int
  */
-static inline int motor_lk_read_single_turn_encoder(motor_lk_data_t *data, const struct can_frame *frame, const motor_lk_config_t *config)
+static inline void motor_lk_read_single_turn_encoder(motor_lk_data_t *data, const struct can_frame *frame)
 {
-    if (data == NULL || frame == NULL || config == NULL)
-    {
-        LOG_ERR("readsingleencoder Invalid arguments");
-        return -EINVAL;
-    }
-
-    int cmd_id = frame->data[0];
-    if (cmd_id != READ_SINGLE_ENCODER)
-    {
-        LOG_ERR("cmd_id not match");
-        return -EINVAL;
-    }
-    if (config->control_mode == MOTOR_LK_MODE_MULTI_TORQUE) {
-        LOG_ERR("multicontrol mode does not support readsingleencoder");
-        return -EINVAL;
-    }
-
     data->single_data->single_turn_angle = (uint32_t)(((uint32_t)frame->data[7] << 24) |
                                                 ((uint32_t)frame->data[6] << 16) |
                                                 ((uint32_t)frame->data[5] << 8) |
                                                 ((uint32_t)frame->data[4]));
-    return 0;
 }
 
 /**
@@ -501,60 +354,37 @@ static inline int motor_lk_read_single_turn_encoder(motor_lk_data_t *data, const
  *
  * @param data
  * @param frame
- * @return int
  */
-static inline int motor_lk_set_encoder_zero(motor_lk_data_t *data, const struct can_frame *frame)
+static inline void motor_lk_set_encoder_zero(motor_lk_data_t *data, const struct can_frame *frame)
 {
-    if (data == NULL || frame == NULL)
-    {
-        LOG_ERR("setencoderzero Invalid arguments");
-        return -EINVAL;
-    }
-
-    int cmd_id = frame->data[0];
-    if (cmd_id != SET_ENCODER_ZERO)
-    {
-        LOG_ERR("cmd_id not match");
-        return -EINVAL;
-    }
-
     data->single_data->encoder_data.encoder_offset = (uint16_t)(frame->data[7] << 8 | frame->data[6]);
-    return 0;
-}
-
-/**
- * @brief 单电机控制下，将当前位置设置为任意角度
- * @param data
- * @param frame
- * @return int
- */
-static inline int motor_lk_set_encoder_position(motor_lk_data_t *data, const struct can_frame *frame)
-{
-    if (data == NULL || frame == NULL)
-    {
-        LOG_ERR("setencoderself Invalid arguments");
-        return -EINVAL;
-    }
-
-    int cmd_id = frame->data[0];
-    if (cmd_id != SET_ENCODER_SELF)
-    {
-        LOG_ERR("cmd_id not match");
-        return -EINVAL;
-    }
-
-    // 驱动收到的和发送一致，这里就不需要做解析了。
-    return 0;
 }
 
 
 
 /*---------------------------------------------------------lk motor single mode control api----------------------------------------------------------------------*/
-static void motor_dm_one_shot_cb(const struct device *dev, int error, void *user_data)
+extern const motor_driver_api_t motor_lk_can_api;
+
+static inline const motor_lk_config_t *motor_lk_config(const struct device *dev)
+{
+    __ASSERT(dev != NULL && dev->api == &motor_lk_can_api, "Expected an LK motor device");
+    return dev->config;
+}
+
+static void motor_lk_one_shot_cb(const struct device *dev, int error, void *user_data)
 {
     ARG_UNUSED(dev);
-    ARG_UNUSED(error);
     ARG_UNUSED(user_data);
+    if (error != 0) {
+        /* Completion errors cannot be returned by the nonblocking command API. */
+        LOG_WRN_RATELIMIT_RATE(1000, "LK CAN command transmission failed: %d", error);
+    }
+}
+
+static inline int motor_lk_send_command(const motor_lk_config_t *config,
+                                       const struct can_frame *frame)
+{
+    return can_send(config->can_dev, frame, K_NO_WAIT, motor_lk_one_shot_cb, NULL);
 }
 
 /**
@@ -566,13 +396,9 @@ static void motor_dm_one_shot_cb(const struct device *dev, int error, void *user
  * @param frame
  * @return int
  */
-static inline int motor_lk_writeparam_anglepid(const struct device *dev, int16_t angle_kp, int16_t angle_ki, int16_t angle_kd)
+int motor_lk_writeparam_anglepid(const struct device *dev, int16_t angle_kp, int16_t angle_ki, int16_t angle_kd)
 {
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-    if(config == NULL) {
-        LOG_ERR("anglepid Invalid arguments");
-        return -EINVAL;
-    }
+    const motor_lk_config_t *config = motor_lk_config(dev);
     struct can_frame item = {0};
     item.flags = 0;
     item.dlc = 8;
@@ -585,20 +411,12 @@ static inline int motor_lk_writeparam_anglepid(const struct device *dev, int16_t
     item.data[5] = (uint8_t)((angle_ki >> 8) & 0xFF);
     item.data[6] = (uint8_t)(angle_kd & 0xFF);
     item.data[7] = (uint8_t)((angle_kd >> 8) & 0xFF);
-    int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("Failed to write angle pid param command: %d", ret);
-    }
-    return 0;
+    return motor_lk_send_command(config, &item);
 }
 
-static inline int motor_lk_writeparam_speedpid(const struct device *dev, int16_t speed_kp, int16_t speed_ki, int16_t speed_kd)
+int motor_lk_writeparam_speedpid(const struct device *dev, int16_t speed_kp, int16_t speed_ki, int16_t speed_kd)
 {
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-    if(config == NULL) {
-        LOG_ERR("speedpid Invalid arguments");
-        return -EINVAL;
-    }
+    const motor_lk_config_t *config = motor_lk_config(dev);
     struct can_frame item = {0};
     item.flags = 0;
     item.dlc = 8;
@@ -611,21 +429,12 @@ static inline int motor_lk_writeparam_speedpid(const struct device *dev, int16_t
     item.data[5] = (uint8_t)((speed_ki >> 8) & 0xFF);
     item.data[6] = (uint8_t)(speed_kd & 0xFF);
     item.data[7] = (uint8_t)((speed_kd >> 8) & 0xFF);
-    int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("Failed to write speed pid param command: %d", ret);
-    }
-    return 0;
+    return motor_lk_send_command(config, &item);
 }
 
-static inline int motor_lk_writeparam_currentpid(const struct device *dev, int16_t current_kp, int16_t current_ki, int16_t current_kd)
+int motor_lk_writeparam_currentpid(const struct device *dev, int16_t current_kp, int16_t current_ki, int16_t current_kd)
 {
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-
-    if(config == NULL) {
-        LOG_ERR("currentpid Invalid arguments");
-        return -EINVAL;
-    }
+    const motor_lk_config_t *config = motor_lk_config(dev);
     struct can_frame item = {0};
     item.flags = 0;
     item.dlc = 8;
@@ -638,20 +447,12 @@ static inline int motor_lk_writeparam_currentpid(const struct device *dev, int16
     item.data[5] = (uint8_t)((current_ki >> 8) & 0xFF);
     item.data[6] = (uint8_t)(current_kd & 0xFF);
     item.data[7] = (uint8_t)((current_kd >> 8) & 0xFF);
-    int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("Failed to write bus_current pid param command: %d", ret);
-    }
-    return 0;
+    return motor_lk_send_command(config, &item);
 }
 
-static inline int motor_lk_writeparam_torquelimit(const struct device *dev, int16_t torque_limit)
+int motor_lk_writeparam_torquelimit(const struct device *dev, int16_t torque_limit)
 {
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-    if(config == NULL) {
-        LOG_ERR("torquelimit Invalid arguments");
-        return -EINVAL;
-    }
+    const motor_lk_config_t *config = motor_lk_config(dev);
     struct can_frame item = {0};
     item.flags = 0;
     item.dlc = 8;
@@ -660,20 +461,12 @@ static inline int motor_lk_writeparam_torquelimit(const struct device *dev, int1
     item.data[1] = TORQUE_LIMIT_PARAM;
     item.data[4] = (uint8_t)(torque_limit & 0xFF);
     item.data[5] = (uint8_t)((torque_limit >> 8) & 0xFF);
-    int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("Failed to write torque limit param command: %d", ret);
-    }
-    return 0;
+    return motor_lk_send_command(config, &item);
 }
 
-static inline int motor_lk_writeparam_speedlimit(const struct device *dev, int32_t speed_limit)
+int motor_lk_writeparam_speedlimit(const struct device *dev, int32_t speed_limit)
 {
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-    if(config == NULL) {
-        LOG_ERR("speedlimit Invalid arguments");
-        return -EINVAL;
-    }
+    const motor_lk_config_t *config = motor_lk_config(dev);
     struct can_frame item = {0};
     item.flags = 0;
     item.dlc = 8;
@@ -684,20 +477,12 @@ static inline int motor_lk_writeparam_speedlimit(const struct device *dev, int32
     item.data[5] = (uint8_t)((speed_limit >> 8) & 0xFF);
     item.data[6] = (uint8_t)((speed_limit >> 16) & 0xFF);
     item.data[7] = (uint8_t)((speed_limit >> 24) & 0xFF);
-    int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("Failed to write speed limit param command: %d", ret);
-    }
-    return 0;
+    return motor_lk_send_command(config, &item);
 }
 
-static inline int motor_lk_writeparam_anglelimit(const struct device *dev, int32_t angle_limit)
+int motor_lk_writeparam_anglelimit(const struct device *dev, int32_t angle_limit)
 {
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-    if(config == NULL) {
-        LOG_ERR("anglelimit Invalid arguments");
-        return -EINVAL;
-    }
+    const motor_lk_config_t *config = motor_lk_config(dev);
     struct can_frame item = {0};
     item.flags = 0;
     item.dlc = 8;
@@ -708,20 +493,12 @@ static inline int motor_lk_writeparam_anglelimit(const struct device *dev, int32
     item.data[5] = (uint8_t)((angle_limit >> 8) & 0xFF);
     item.data[6] = (uint8_t)((angle_limit >> 16) & 0xFF);
     item.data[7] = (uint8_t)((angle_limit >> 24) & 0xFF);
-    int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("Failed to write angle limit param command: %d", ret);
-    }
-    return 0;
+    return motor_lk_send_command(config, &item);
 }
 
-static inline int motor_lk_writeparam_currentramp(const struct device *dev, int32_t current_ramp)
+int motor_lk_writeparam_currentramp(const struct device *dev, int32_t current_ramp)
 {
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-    if(config == NULL) {
-        LOG_ERR("currentramp Invalid arguments");
-        return -EINVAL;
-    }
+    const motor_lk_config_t *config = motor_lk_config(dev);
     struct can_frame item = {0};
     item.flags = 0;
     item.dlc = 8;
@@ -732,20 +509,12 @@ static inline int motor_lk_writeparam_currentramp(const struct device *dev, int3
     item.data[5] = (uint8_t)((current_ramp >> 8) & 0xFF);
     item.data[6] = (uint8_t)((current_ramp >> 16) & 0xFF);
     item.data[7] = (uint8_t)((current_ramp >> 24) & 0xFF);
-    int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("Failed to write bus_current ramp param command: %d", ret);
-    }
-    return 0;
+    return motor_lk_send_command(config, &item);
 }
 
-static inline int motor_lk_writeparam_speedramp(const struct device *dev,int32_t speed_ramp)
+int motor_lk_writeparam_speedramp(const struct device *dev, int32_t speed_ramp)
 {
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-    if(config == NULL) {
-        LOG_ERR("speedramp Invalid arguments");
-        return -EINVAL;
-    }
+    const motor_lk_config_t *config = motor_lk_config(dev);
     struct can_frame item = {0};
     item.flags = 0;
     item.dlc = 8;
@@ -756,11 +525,7 @@ static inline int motor_lk_writeparam_speedramp(const struct device *dev,int32_t
     item.data[5] = (uint8_t)((speed_ramp >> 8) & 0xFF);
     item.data[6] = (uint8_t)((speed_ramp >> 16) & 0xFF);
     item.data[7] = (uint8_t)((speed_ramp >> 24) & 0xFF);
-    int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("Failed to write speed ramp param command: %d", ret);
-    }
-    return 0;
+    return motor_lk_send_command(config, &item);
 }
 
 /**
@@ -771,11 +536,7 @@ static inline int motor_lk_writeparam_speedramp(const struct device *dev,int32_t
  */
 static inline int motor_lk_clearerror(const struct device *dev)
 {
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-    if(config == NULL) {
-        LOG_ERR("clearerror Invalid arguments");
-        return -EINVAL;
-    }
+    const motor_lk_config_t *config = motor_lk_config(dev);
     struct can_frame item = {0};
     item.flags = 0;
     item.dlc = 8;
@@ -788,11 +549,7 @@ static inline int motor_lk_clearerror(const struct device *dev)
     item.data[5] = 0x00;
     item.data[6] = 0x00;
     item.data[7] = 0x00;
-    int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("Failed to clear motor error: %d", ret);
-    }
-    return 0;
+    return motor_lk_send_command(config, &item);
 }
 
 /**
@@ -803,11 +560,7 @@ static inline int motor_lk_clearerror(const struct device *dev)
  */
 static inline int motor_lk_disable(const struct device *dev)
 {
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-    if(config == NULL) {
-        LOG_ERR("disable Invalid arguments");
-        return -EINVAL;
-    }
+    const motor_lk_config_t *config = motor_lk_config(dev);
     struct can_frame item = {0};
     item.flags = 0;
     item.dlc = 8;
@@ -820,11 +573,7 @@ static inline int motor_lk_disable(const struct device *dev)
     item.data[5] = 0x00;
     item.data[6] = 0x00;
     item.data[7] = 0x00;
-    int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("Failed to disable motor: %d", ret);
-    }
-    return 0;
+    return motor_lk_send_command(config, &item);
 }
 
 /**
@@ -835,11 +584,7 @@ static inline int motor_lk_disable(const struct device *dev)
  */
 static inline int motor_lk_enable(const struct device *dev)
 {
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-    if(config == NULL) {
-        LOG_ERR("enable Invalid arguments");
-        return -EINVAL;
-    }
+    const motor_lk_config_t *config = motor_lk_config(dev);
     struct can_frame item = {0};
     item.flags = 0;
     item.dlc = 8;
@@ -852,10 +597,7 @@ static inline int motor_lk_enable(const struct device *dev)
     item.data[5] = 0x00;
     item.data[6] = 0x00;
     item.data[7] = 0x00;
-    int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("Failed to enable motor: %d", ret);
-    }     return 0;
+    return motor_lk_send_command(config, &item);
 }
 
 /**
@@ -866,11 +608,7 @@ static inline int motor_lk_enable(const struct device *dev)
  */
 static inline int motor_lk_stop(const struct device *dev)
 {
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-    if(config == NULL) {
-        LOG_ERR("stop Invalid arguments");
-        return -EINVAL;
-    }
+    const motor_lk_config_t *config = motor_lk_config(dev);
     struct can_frame item = {0};
     item.flags = 0;
     item.dlc = 8;
@@ -883,10 +621,7 @@ static inline int motor_lk_stop(const struct device *dev)
     item.data[5] = 0x00;
     item.data[6] = 0x00;
     item.data[7] = 0x00;
-    int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("Failed to stop motor: %d", ret);
-    }     return 0;
+    return motor_lk_send_command(config, &item);
 }
 
 /**
@@ -897,26 +632,16 @@ static inline int motor_lk_stop(const struct device *dev)
  * @param config
  * @return int
  */
-static inline int motor_lk_single_open_loop_control(const struct device *dev, int16_t power_control)
+int motor_lk_single_open_loop_control(const struct device *dev, int16_t power_control)
 {
+    const motor_lk_config_t *config = motor_lk_config(dev);
+    if (config->control_mode != MOTOR_LK_MODE_SINGLE_CONTROL ||
+        config->motor_type != MOTOR_LK_TYPE_MS) {
+        return -ENOTSUP;
+    }
     motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
-    k_spinlock_key_t key;
-    if(data == NULL) {
-        LOG_ERR("openloopcontrol Invalid arguments");
-        return -EINVAL;
-    }
-     const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
-    if(config == NULL) {
-        LOG_ERR("openloopcontrol config is NULL");
-        return -EINVAL;
-    }
-    if (config->motor_type != MOTOR_LK_TYPE_MS)
-    {
-        LOG_ERR("openloopcontrol only support MS motor");
-        return -EINVAL;
-    }
     int16_t pw = clamp(power_control, -850, 850); // 电机的电流和扭矩因电机而异
-    key = k_spin_lock(&data->lock);
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
     memset(data->motor_data.tx_data, 0, 8); // 先清零，避免之前的控制命令对这次控制造成影响
     data->motor_data.tx_data[0] = OPEN_LOOP_CONTROL;
     data->motor_data.tx_data[1] = 0x00;
@@ -938,26 +663,16 @@ static inline int motor_lk_single_open_loop_control(const struct device *dev, in
  * @param frame
  * @return int
  */
-static inline int motor_lk_single_torque_control(const struct device *dev, int16_t iq_control)
+int motor_lk_single_torque_control(const struct device *dev, int16_t iq_control)
 {
+    const motor_lk_config_t *config = motor_lk_config(dev);
+    if (config->control_mode != MOTOR_LK_MODE_SINGLE_CONTROL ||
+        config->motor_type == MOTOR_LK_TYPE_MS) {
+        return -ENOTSUP;
+    }
     motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
-    k_spinlock_key_t key;
-    if(data == NULL) {
-        LOG_ERR("closedloopcontrol Invalid arguments");
-        return -EINVAL;
-    }
-    const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
-    if(config == NULL) {
-        LOG_ERR("closedloopcontrol config is NULL");
-        return -EINVAL;
-    }
-     if (config->motor_type == MOTOR_LK_TYPE_MS)
-    {
-        LOG_ERR("closedloopcontrol only support MG/MF/MH motor");
-        return -EINVAL;
-    }
     int16_t iq = clamp(iq_control, -2048, 2048); // 电机的电流和扭矩因电机而异
-    key = k_spin_lock(&data->lock);
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
     memset(data->motor_data.tx_data, 0, 8); // 先清零，避免之前的控制命令对这次控制造成影响
     data->motor_data.tx_data[0] = CLOSED_LOOP_CONTROL;
     data->motor_data.tx_data[1] = 0x00;
@@ -971,6 +686,33 @@ static inline int motor_lk_single_torque_control(const struct device *dev, int16
     return 0;
 }
 
+static inline int32_t motor_lk_saturate_i32(float value)
+{
+    /* INT32_MAX rounds up to 2^31 in float, which cannot be cast to int32_t. */
+    if (value >= 0x1p31F) {
+        return INT32_MAX;
+    }
+    return (int32_t)MAX(value, (float)INT32_MIN);
+}
+
+static inline uint32_t motor_lk_saturate_u32(float value)
+{
+    if (value >= 0x1p32F) {
+        return UINT32_MAX;
+    }
+    return (uint32_t)MAX(value, 0.0F);
+}
+
+static inline bool motor_lk_valid_position_command(const motor_lk_config_t *config,
+                                                   float angle, float speed)
+{
+    bool valid = config->control_mode == MOTOR_LK_MODE_SINGLE_CONTROL &&
+                 isfinite(angle) && isfinite(speed);
+    __ASSERT(valid, "Invalid LK position command or control mode");
+    /* Keep the last valid TX frame when assertions are disabled. */
+    return valid;
+}
+
 /**
  * @brief 速度闭环控制，带有力矩限制，speed_control受上位机限制，反馈和读取电机状态2一致(仅命令字节data[0]不同)
  *        分辨率为0.01dps/LSB
@@ -980,30 +722,25 @@ static inline int motor_lk_single_torque_control(const struct device *dev, int16
  * @param frame
  * @return int
  */
-static inline int motor_lk_single_speed_control(const struct device *dev, double target_speed_control, int16_t iq_control)
+int motor_lk_single_speed_control(const struct device *dev, float target_speed_control, int16_t iq_control)
 {
+    const motor_lk_config_t *config = motor_lk_config(dev);
+    if (config->control_mode != MOTOR_LK_MODE_SINGLE_CONTROL ||
+        config->motor_type == MOTOR_LK_TYPE_MS) {
+        return -ENOTSUP;
+    }
+    __ASSERT(isfinite(target_speed_control), "Invalid LK speed");
+    if (!isfinite(target_speed_control)) {
+        return -EINVAL;
+    }
     motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
-    k_spinlock_key_t key;
-    if(data == NULL) {
-        LOG_ERR("speedcontrol Invalid arguments");
-        return -EINVAL;
-    }
-     const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
-    if(config == NULL) {
-        LOG_ERR("speedcontrol config is NULL");
-        return -EINVAL;
-    }
-     if (config->motor_type == MOTOR_LK_TYPE_MS)
-    {
-        LOG_ERR("speedcontrol only support MG/MF/MH motor");
-        return -EINVAL;
-    }
+
 	int16_t iq = clamp(iq_control, -2048, 2048); // 电机的速度控制范围因电机而异
 
     uint8_t gear_ratio = config->common.gear_ratio;
-    int32_t speed_control = (int32_t)(100 * target_speed_control * gear_ratio); // 乘上减速比，得到电机输出轴需要达到的速度值
+    int32_t speed_control = motor_lk_saturate_i32(100.0F * target_speed_control * gear_ratio);
 
-    key = k_spin_lock(&data->lock);
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
     memset(data->motor_data.tx_data, 0, 8); // 先清零，避免之前的控制命令对这次控制造成影响
 	data->motor_data.tx_data[0] = CLOSED_SPEED_CONTROL;
     data->motor_data.tx_data[2] = (uint8_t)(iq & 0xFF);
@@ -1025,23 +762,19 @@ static inline int motor_lk_single_speed_control(const struct device *dev, double
  *        受上位机的速度，位置等最大值限制。反馈和读取电机状态2一致(仅命令字节data[0]不同)
  * @param angle_control
  * @param frame
- * @return int
  */
-static inline int motor_lk_single_multi_turn_position_control_1(const struct device *dev, double target_angle)
+void motor_lk_single_multi_turn_position_control_1(const struct device *dev, float target_angle)
 {
-    motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-    k_spinlock_key_t key;
-    if(data == NULL || config == NULL) {
-        LOG_ERR("mulposcontrol1 Invalid arguments");
-        return -EINVAL;
+    const motor_lk_config_t *config = motor_lk_config(dev);
+    if (!motor_lk_valid_position_command(config, target_angle, 0.0F)) {
+        return;
     }
+    motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
 
     uint8_t gear_ratio = config->common.gear_ratio;
-    double rotor_centidegrees = 100.0 * target_angle * gear_ratio;
-    int32_t angle_control = (int32_t)CLAMP(rotor_centidegrees, (double)INT32_MIN, (double)INT32_MAX);
+    int32_t angle_control = motor_lk_saturate_i32(100.0F * target_angle * gear_ratio);
 
-    key = k_spin_lock(&data->lock);
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
     memset(data->motor_data.tx_data, 0, 8); // 先清零，避免之前的控制命令对这次控制造成影响
     data->motor_data.tx_data[0] = MULTI_POSITION_CONTROL1;
     data->motor_data.tx_data[1] = 0x00;
@@ -1052,7 +785,6 @@ static inline int motor_lk_single_multi_turn_position_control_1(const struct dev
     data->motor_data.tx_data[6] = (uint8_t)((angle_control >> 16) & 0xFF);
     data->motor_data.tx_data[7] = (uint8_t)((angle_control >> 24) & 0xFF);
     k_spin_unlock(&data->lock, key);
-    return 0;
 }
 
 /**
@@ -1063,22 +795,21 @@ static inline int motor_lk_single_multi_turn_position_control_1(const struct dev
  * @param angle_control
  * @param max_speed
  * @param frame
- * @return int
  */
-static inline int motor_lk_single_multi_turn_position_control_2(const struct device *dev, double target_angle, double target_max_speed)
+void motor_lk_single_multi_turn_position_control_2(const struct device *dev, float target_angle,
+                                                  float target_max_speed)
 {
-    motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-    k_spinlock_key_t key;
-    if(data == NULL || config == NULL) {
-        LOG_ERR("mulposcontrol2 Invalid arguments");
-        return -EINVAL;
+    const motor_lk_config_t *config = motor_lk_config(dev);
+    if (!motor_lk_valid_position_command(config, target_angle, target_max_speed)) {
+        return;
     }
-    uint8_t gear_ratio = config->common.gear_ratio;
-    int32_t angle_control = (int32_t)(100 * target_angle * gear_ratio); // 乘上减速比，得到电机输出轴需要达到的角度值
-    uint16_t max_speed = (uint16_t)(gear_ratio * target_max_speed); // 转速也要乘上减速比，得到电机输出轴的转速值
+    motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
 
-    key = k_spin_lock(&data->lock);
+    uint8_t gear_ratio = config->common.gear_ratio;
+    int32_t angle_control = motor_lk_saturate_i32(100.0F * target_angle * gear_ratio);
+    uint16_t max_speed = (uint16_t)CLAMP(gear_ratio * target_max_speed, 0.0F, (float)UINT16_MAX);
+
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
     memset(data->motor_data.tx_data, 0, 8); // 先清零，避免之前的控制命令对这次控制造成影响
     data->motor_data.tx_data[0] = MULTI_POSITION_CONTROL2;
     data->motor_data.tx_data[2] = (uint8_t)(max_speed & 0xFF);
@@ -1088,7 +819,6 @@ static inline int motor_lk_single_multi_turn_position_control_2(const struct dev
     data->motor_data.tx_data[6] = (uint8_t)((angle_control >> 16) & 0xFF);
     data->motor_data.tx_data[7] = (uint8_t)((angle_control >> 24) & 0xFF);
     k_spin_unlock(&data->lock, key);
-    return 0;
 }
 
 /**
@@ -1097,22 +827,20 @@ static inline int motor_lk_single_multi_turn_position_control_2(const struct dev
  * @param spin_direction
  * @param angle_control
  * @param frame
- * @return int
  */
-static inline int motor_lk_single_single_turn_position_control_1(const struct device *dev, bool spin_direction, double target_angle)
+void motor_lk_single_single_turn_position_control_1(const struct device *dev, bool spin_direction,
+                                                   float target_angle)
 {
-    motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-    k_spinlock_key_t key;
-    if(data == NULL || config == NULL) {
-        LOG_ERR("sigposcontrol1 Invalid arguments");
-        return -EINVAL;
+    const motor_lk_config_t *config = motor_lk_config(dev);
+    if (!motor_lk_valid_position_command(config, target_angle, 0.0F)) {
+        return;
     }
+    motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
 
     uint8_t gear_ratio = config->common.gear_ratio;
-    uint32_t angle_control = (uint32_t)(100 * target_angle * gear_ratio); // 乘上减速比，得到电机输出轴需要达到的角度值
+    uint32_t angle_control = motor_lk_saturate_u32(100.0F * target_angle * gear_ratio);
 
-    key = k_spin_lock(&data->lock);
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
     memset(data->motor_data.tx_data, 0, 8); // 先清零，避免之前的控制命令对这次控制造成影响
     data->motor_data.tx_data[0] = SINGLE_POSITION_CONTROL1;
     data->motor_data.tx_data[1] = spin_direction ? 1 : 0;                           // 0表示顺时针旋转，1表示逆时针旋转
@@ -1123,7 +851,6 @@ static inline int motor_lk_single_single_turn_position_control_1(const struct de
     data->motor_data.tx_data[6] = (uint8_t)((angle_control >> 16) & 0xFF);
     data->motor_data.tx_data[7] = (uint8_t)((angle_control >> 24) & 0xFF);
     k_spin_unlock(&data->lock, key);
-    return 0;
 }
 
 /**
@@ -1133,22 +860,20 @@ static inline int motor_lk_single_single_turn_position_control_1(const struct de
  * @param angle_control
  * @param max_speed
  * @param frame
- * @return int
  */
-static inline int motor_lk_single_single_turn_position_control_2(const struct device *dev, bool spin_direction, double target_angle, double target_max_speed)
+void motor_lk_single_single_turn_position_control_2(const struct device *dev, bool spin_direction,
+                                                   float target_angle, float target_max_speed)
 {
-    motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-    k_spinlock_key_t key;
-    if(data == NULL || config == NULL) {
-        LOG_ERR("sigposcontrol2 Invalid arguments");
-        return -EINVAL;
+    const motor_lk_config_t *config = motor_lk_config(dev);
+    if (!motor_lk_valid_position_command(config, target_angle, target_max_speed)) {
+        return;
     }
+    motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
     uint8_t gear_ratio = config->common.gear_ratio;
-    uint32_t angle_control = (uint32_t)(100 * target_angle * gear_ratio); // 乘上减速比，得到电机输出轴需要达到的角度值
-    uint16_t max_speed = (uint16_t)(gear_ratio * target_max_speed); // 转速也要乘上减速比，得到电机输出轴的转速值
+    uint32_t angle_control = motor_lk_saturate_u32(100.0F * target_angle * gear_ratio);
+    uint16_t max_speed = (uint16_t)CLAMP(gear_ratio * target_max_speed, 0.0F, (float)UINT16_MAX);
 
-    key = k_spin_lock(&data->lock);
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
     memset(data->motor_data.tx_data, 0, 8); // 先清零，避免之前的控制命令对这次控制造成影响
     data->motor_data.tx_data[0] = SINGLE_POSITION_CONTROL2;
     data->motor_data.tx_data[1] = spin_direction ? 1 : 0;                           // 0表示顺时针旋转，1表示逆时针旋转
@@ -1159,7 +884,6 @@ static inline int motor_lk_single_single_turn_position_control_2(const struct de
     data->motor_data.tx_data[6] = (uint8_t)((angle_control >> 16) & 0xFF);
     data->motor_data.tx_data[7] = (uint8_t)((angle_control >> 24) & 0xFF);
     k_spin_unlock(&data->lock, key);
-    return 0;
 }
 
 /**
@@ -1167,22 +891,20 @@ static inline int motor_lk_single_single_turn_position_control_2(const struct de
  *
  * @param angle_increment
  * @param frame
- * @return int
  */
-static inline int motor_lk_single_incremental_position_control_1(const struct device *dev, double target_angle_increment)
+void motor_lk_single_incremental_position_control_1(const struct device *dev,
+                                                   float target_angle_increment)
 {
-    motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-    k_spinlock_key_t key;
-    if(data == NULL || config == NULL) {
-        LOG_ERR("increposcontrol1 Invalid arguments");
-        return -EINVAL;
+    const motor_lk_config_t *config = motor_lk_config(dev);
+    if (!motor_lk_valid_position_command(config, target_angle_increment, 0.0F)) {
+        return;
     }
+    motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
 
     uint8_t gear_ratio = config->common.gear_ratio;
-    int32_t angle_increment = (int32_t)(100 * target_angle_increment * gear_ratio); // 乘上减速比，得到电机输出轴需要达到的增量角度值
+    int32_t angle_increment = motor_lk_saturate_i32(100.0F * target_angle_increment * gear_ratio);
 
-    key = k_spin_lock(&data->lock);
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
     memset(data->motor_data.tx_data, 0, 8); // 先清零，避免之前的控制命令对这次控制造成影响
     data->motor_data.tx_data[0] = INCRE_POSITION_CONTROL1;
     data->motor_data.tx_data[1] = 0x00;
@@ -1193,7 +915,6 @@ static inline int motor_lk_single_incremental_position_control_1(const struct de
     data->motor_data.tx_data[6] = (uint8_t)((angle_increment >> 16) & 0xFF);
     data->motor_data.tx_data[7] = (uint8_t)((angle_increment >> 24) & 0xFF);
     k_spin_unlock(&data->lock, key);
-    return 0;
 }
 
 /**
@@ -1202,22 +923,20 @@ static inline int motor_lk_single_incremental_position_control_1(const struct de
  * @param angle_increment
  * @param max_speed
  * @param frame
- * @return int
  */
-static inline int motor_lk_single_incremental_position_control_2(const struct device *dev,double target_angle_increment, double target_max_speed)
+void motor_lk_single_incremental_position_control_2(const struct device *dev,
+                                                   float target_angle_increment, float target_max_speed)
 {
-    motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
-    motor_lk_config_t *config = (motor_lk_config_t *)dev->config;
-    k_spinlock_key_t key;
-    if(data == NULL || config == NULL) {
-        LOG_ERR("increposcontrol2 Invalid arguments");
-        return -EINVAL;
+    const motor_lk_config_t *config = motor_lk_config(dev);
+    if (!motor_lk_valid_position_command(config, target_angle_increment, target_max_speed)) {
+        return;
     }
+    motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
     uint8_t gear_ratio = config->common.gear_ratio;
-    int32_t angle_increment = (int32_t)(100 * target_angle_increment * gear_ratio); // 乘上减速比，得到电机输出轴需要达到的增量角度值
-    uint32_t max_speed = (uint32_t)(gear_ratio * target_max_speed); // 转速也要乘上减速比，得到电机输出轴的转速值
+    int32_t angle_increment = motor_lk_saturate_i32(100.0F * target_angle_increment * gear_ratio);
+    uint16_t max_speed = (uint16_t)CLAMP(gear_ratio * target_max_speed, 0.0F, (float)UINT16_MAX);
 
-    key = k_spin_lock(&data->lock);
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
     memset(data->motor_data.tx_data, 0, 8); // 先清零，避免之前的控制命令对这次控制造成影响
     data->motor_data.tx_data[0] = INCRE_POSITION_CONTROL2;
     data->motor_data.tx_data[1] = 0x00;
@@ -1228,7 +947,6 @@ static inline int motor_lk_single_incremental_position_control_2(const struct de
     data->motor_data.tx_data[6] = (uint8_t)((angle_increment >> 16) & 0xFF);
     data->motor_data.tx_data[7] = (uint8_t)((angle_increment >> 24) & 0xFF);
     k_spin_unlock(&data->lock, key);
-    return 0;
 }
 
 /*---------------------------------------------------------lk motor multi mode control api----------------------------------------------------------------------*/
@@ -1257,13 +975,12 @@ static inline int motor_lk_multi_torque_control(const struct device *dev, int16_
 		case MOTOR_LK_TYPE_MH: // MH电机的限制值未知
             break;
         default:
-            LOG_ERR("unknown motor type: %d", config->motor_type);
+            __ASSERT(false, "Invalid LK motor type: %d", config->motor_type);
             return -EINVAL;
     }
-    if(config->tx_id != 0x280)
+    if (config->control_mode != MOTOR_LK_MODE_MULTI_TORQUE || config->tx_id != 0x280)
     {
-        LOG_ERR("torque control only support tx_id 0x280");
-        return -EINVAL;
+        return -ENOTSUP;
     }
     key = k_spin_lock(&data->lock);
     memset(data->motor_data.tx_data, 0, 8); // 先清零，避免之前的控制命令对这次控制造成影响
@@ -1280,22 +997,25 @@ static inline int motor_lk_multi_torque_control(const struct device *dev, int16_
  * @param speed_value 
  * @return int 
  */
-static inline int motor_lk_multi_speed_control(const struct device *dev, double target_speed_value)
+int motor_lk_multi_speed_control(const struct device *dev, float target_speed_value)
 {
-    const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
+    const motor_lk_config_t *config = motor_lk_config(dev);
     motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
     k_spinlock_key_t key;
 
-    if(config->tx_id != 0x281)
+    if (config->control_mode != MOTOR_LK_MODE_MULTI_TORQUE || config->tx_id != 0x281)
     {
-        LOG_ERR("speed control only support tx_id 0x281");
+        return -ENOTSUP;
+    }
+    __ASSERT(isfinite(target_speed_value), "Invalid LK speed");
+    if (!isfinite(target_speed_value)) {
         return -EINVAL;
     }
 
     uint8_t gear_ratio = config->common.gear_ratio;
 
-    int16_t speed_value = (int16_t)(target_speed_value * gear_ratio);
-    speed_value = clamp(speed_value, -SPEEDVALUE_MAX, SPEEDVALUE_MAX-1); // 电机的速度控制范围因电机而异
+    int16_t speed_value = (int16_t)CLAMP(target_speed_value * gear_ratio,
+                                        -(float)SPEEDVALUE_MAX, (float)(SPEEDVALUE_MAX - 1));
     key = k_spin_lock(&data->lock);
     memset(data->motor_data.tx_data, 0, 8); // 先清零，避免之前的控制命令对这次控制造成影响
     data->motor_data.tx_data[0] = (uint8_t)(speed_value & 0xFF);
@@ -1311,20 +1031,23 @@ static inline int motor_lk_multi_speed_control(const struct device *dev, double 
  * @param angle_value 
  * @return int 
  */
-static inline int motor_lk_multi_position_control(const struct device *dev, double target_angle_value)
+int motor_lk_multi_position_control(const struct device *dev, float target_angle_value)
 {
-    const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
+    const motor_lk_config_t *config = motor_lk_config(dev);
     motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
     k_spinlock_key_t key;
 
-    if(config->tx_id != 0x282)
+    if (config->control_mode != MOTOR_LK_MODE_MULTI_TORQUE || config->tx_id != 0x282)
     {
-        LOG_ERR("position control only support tx_id 0x282");
+        return -ENOTSUP;
+    }
+    __ASSERT(isfinite(target_angle_value), "Invalid LK position");
+    if (!isfinite(target_angle_value)) {
         return -EINVAL;
     }
     uint8_t gear_ratio = config->common.gear_ratio;
-    int32_t angle_value = (int32_t)(target_angle_value * gear_ratio);
-    angle_value = clamp(angle_value, -POSITVALUE_MAX, POSITVALUE_MAX-1); // 电机的位置控制范围因电机而异
+    int32_t angle_value = (int32_t)CLAMP(target_angle_value * gear_ratio,
+                                        -(float)POSITVALUE_MAX, (float)(POSITVALUE_MAX - 1));
     key = k_spin_lock(&data->lock);
     memset(data->motor_data.tx_data, 0, 8); // 先清零，避免之前的控制命令对这次控制造成影响
     data->motor_data.tx_data[0] = (uint8_t)(angle_value & 0xFF);
@@ -1341,16 +1064,15 @@ static inline int motor_lk_multi_position_control(const struct device *dev, doub
  * @param motor_command 
  * @return int 
  */
-static inline int motor_lk_multi_mixed_control(const struct device *dev, uint16_t motor_command)
+int motor_lk_multi_mixed_control(const struct device *dev, uint16_t motor_command)
 {
-    const motor_lk_config_t *config = (const motor_lk_config_t *)dev->config;
+    const motor_lk_config_t *config = motor_lk_config(dev);
     motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
     k_spinlock_key_t key;
 
-    if(config->tx_id != 0x288)
+    if (config->control_mode != MOTOR_LK_MODE_MULTI_TORQUE || config->tx_id != 0x288)
     {
-        LOG_ERR("mix control only support tx_id 0x288");
-        return -EINVAL;
+        return -ENOTSUP;
     }
     key = k_spin_lock(&data->lock);
     memset(data->motor_data.tx_data, 0, 8); // 先清零，避免之前的控制命令对这次控制造成影响

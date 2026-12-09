@@ -6,7 +6,6 @@
 
 #include "drivers/bldcm/bldcm.h"
 #include <drivers/bldcm/bldcm_dm.h>
-#include <zephyr/logging/log.h>
 #undef DT_DRV_COMPAT
 #define DT_DRV_COMPAT rp_dm_can_motor
 
@@ -17,7 +16,7 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/sys/slist.h>
 
-static int motor_dm_update_heartbeat_status(const struct device *dev);
+static bool motor_dm_update_heartbeat_status(const struct device *dev);
 
 /**
  * @brief 心跳自动检测工作处理函数
@@ -58,7 +57,7 @@ static void motor_dm_can_rx_handler(const struct can_frame *frame, void *user_da
 
     if(config->control_mode == MOTOR_DM_MODE_MULTI_TORQUE)
     {
-        LOG_WRN_RATELIMIT_RATE(1000, "broadcast feedback is not supported (CAN ID 0x%X)", frame->id);
+        /* Broadcast feedback has no decoder and cannot refresh the heartbeat. */
         return;
     }
 
@@ -95,7 +94,7 @@ static void motor_dm_can_rx_handler(const struct can_frame *frame, void *user_da
 				motor_dm_storereg_back(frame);
 				break;
             default:
-                LOG_WRN_RATELIMIT_RATE(1000, "unrecognized response command: 0x%02X", frame->data[2]);
+                /* Unknown replies cannot update the register snapshot. */
                 break;
         }
     }
@@ -177,9 +176,8 @@ static int motor_dm_can_register_motor(const struct device *dev)
 	if (tx_ret < 0) {
 #if defined(CONFIG_CAN_RX_MANAGER)
 		int rollback_ret = can_rx_manager_unregister(config->rx_mgr, rx_ret);
-		if (rollback_ret < 0) {
-			LOG_ERR("RX registration rollback failed: %d", rollback_ret);
-		}
+		__ASSERT(rollback_ret >= 0, "RX registration rollback failed: %d", rollback_ret);
+		ARG_UNUSED(rollback_ret);
 #endif
 		return tx_ret;
 	}
@@ -189,7 +187,7 @@ static int motor_dm_can_register_motor(const struct device *dev)
 	return 0;
 }
 
-static int motor_dm_update_heartbeat_status(const struct device *dev)
+static bool motor_dm_update_heartbeat_status(const struct device *dev)
 {
 	motor_dm_data_t *data = dev->data;
 	k_spinlock_key_t key = k_spin_lock(&data->lock);
@@ -261,7 +259,6 @@ static int motor_dm_set_speed(const struct device *dev, float speed)
 	const motor_dm_config_t *config = (const motor_dm_config_t *)dev->config;
 	__ASSERT(isfinite(speed), "Invalid speed");
 	const float motor_speed = speed * (float)config->common.gear_ratio * 0.10471975512F;
-	// FIXME: mit模式也可以通过速度进行控制
 	if (config->control_mode == MOTOR_DM_MODE_SPEED) {
 		motor_dm_velocity_control(dev, CLAMP(motor_speed, config->parameter_limits.velocity_min, config->parameter_limits.velocity_max));
 		return 0;
@@ -276,7 +273,6 @@ static int motor_dm_set_position(const struct device *dev, float output_position
 	/* output_position is in degrees; motor_position is in radians. */
 	const float motor_position = output_position * (float)config->common.gear_ratio * 0.01745329252F;
 	const float position = CLAMP(motor_position, config->parameter_limits.position_min, config->parameter_limits.position_max);
-	// FIXME: mit模式也可以通过位置进行控制
 	if (config->control_mode == MOTOR_DM_MODE_POSITION_SPEED) {
 		motor_dm_position_velocity_control(dev, position, config->parameter_limits.velocity_max);
 		return 0;
@@ -289,7 +285,7 @@ static void motor_dm_get_report(const struct device *dev, motor_report_t *report
 	const motor_dm_config_t *config = (const motor_dm_config_t *)dev->config;
 	motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
 	memset(report, 0, sizeof(*report));
-	if (motor_dm_can_get_heartbeat_status(dev) <= 0) {
+	if (!motor_dm_update_heartbeat_status(dev)) {
 		/* The empty report indicates that offline feedback is unavailable. */
 		return;
 	}
@@ -313,19 +309,8 @@ static void motor_dm_get_report(const struct device *dev, motor_report_t *report
 
 static void motor_dm_get_status(const struct device *dev, motor_status_t *status)
 {
-	status->online = motor_dm_can_get_heartbeat_status(dev) > 0;
+	status->online = motor_dm_update_heartbeat_status(dev);
 }
-
-const dm_special_api_t motor_dm_can_special_api = {
-    .dm_read_reg = motor_dm_read_register,
-    .dm_write_reg = motor_dm_write_register,
-    .dm_store_reg = motor_dm_store,
-    .dm_save_zero = motor_dm_save_zero_pos,
-    .dm_mit_control = motor_dm_encode_mit_command,
-    .dm_posvel_control = motor_dm_position_velocity_control,
-    .dm_vel_control = motor_dm_velocity_control,
-};
-
 
 const motor_driver_api_t motor_dm_can_api = {
     .is_online = motor_dm_can_get_heartbeat_status,
@@ -342,7 +327,6 @@ const motor_driver_api_t motor_dm_can_api = {
 	.set_position = motor_dm_set_position,
 	.get_report = motor_dm_get_report,
 	.get_status = motor_dm_get_status,
-    .dm_api = &motor_dm_can_special_api,
 };
 
 
@@ -360,7 +344,6 @@ static int motor_dm_can_init(const struct device *dev)
 
 	int start_ret = can_start(config->can_dev);
 	if ((start_ret < 0) && (start_ret != -EALREADY)) {
-		LOG_ERR("Failed to start CAN device, error: %d", start_ret);
 		return start_ret;
 	}
 
@@ -385,13 +368,12 @@ static int motor_dm_can_init(const struct device *dev)
 	data->dev_self = dev;
 	k_work_init_delayable(&data->hb_work, motor_dm_hb_work_handler);
 	ret = k_work_schedule(&data->hb_work, K_MSEC(CONFIG_BLDCM_HEARTBEAT_POLL_PERIOD_MS));
-	if (ret < 0) {
-		LOG_ERR("Failed to schedule heartbeat check: %d", ret);
-	}
+	__ASSERT(ret >= 0, "Failed to schedule heartbeat check: %d", ret);
 #endif
 
-	// 大喵电机需要使能才能用
-	motor_dm_enable(dev);
+	/* Enable is best effort at boot. A motor without feedback remains offline,
+	 * and the application can retry enable explicitly. */
+	(void)motor_dm_enable(dev);
 
 	// 发0防止初始化就开转. TODO: 确认电机行为, 是否需要发送第一次
 	if(config->control_mode == MOTOR_DM_MODE_MIT)

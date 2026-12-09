@@ -191,8 +191,6 @@ extern "C"
     typedef void (*motor_api_get_report)(const struct device *dev, motor_report_t *report);
     typedef void (*motor_api_get_status)(const struct device *dev, motor_status_t *status);
 
-    typedef struct lk_special_api lk_special_api_t;
-    typedef struct dm_special_api dm_special_api_t;
     typedef struct motor_driver_api_t
     {
         motor_api_get_rx_data get_rx_data;
@@ -209,16 +207,13 @@ extern "C"
         motor_api_set_position set_position;
         motor_api_get_report get_report;
         motor_api_get_status get_status;
-        union{
-            const lk_special_api_t *lk_api;
-            const dm_special_api_t *dm_api;
-        };
     } motor_driver_api_t;
 
+    /* 调用方须传入有效的电机设备（含 dev->api）和非空输出指针。 */
     static inline int motor_is_online(const struct device *dev)
     {
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if(!api || api->is_online == NULL) {
+        if (api->is_online == NULL) {
             return -ENOSYS;
         }
         return api->is_online(dev);
@@ -226,11 +221,8 @@ extern "C"
 
     static inline int motor_get_rx_data(const struct device *dev, motor_rx_data_t *rx)
     {
-        if (dev == NULL || rx == NULL) {
-            return -EINVAL;
-        }
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if(!api || api->get_rx_data == NULL) {
+        if (api->get_rx_data == NULL) {
             return -ENOSYS;
         }
         return api->get_rx_data(dev, rx);
@@ -239,7 +231,7 @@ extern "C"
     static inline int motor_set_torque_current(const struct device *dev, int16_t bus_current)
     {
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if(!api || api->set_torque_current == NULL) {
+        if (api->set_torque_current == NULL) {
             return -ENOSYS;
         }
         return api->set_torque_current(dev, bus_current);
@@ -248,7 +240,7 @@ extern "C"
     static inline int motor_clear_error(const struct device *dev)
     {
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if(!api || api->clear_error == NULL) {
+        if (api->clear_error == NULL) {
             return -ENOSYS;
         }
         return api->clear_error(dev);
@@ -257,7 +249,7 @@ extern "C"
     static inline int motor_disable(const struct device *dev)
     {
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if(!api || api->disable == NULL) {
+        if (api->disable == NULL) {
             return -ENOSYS;
         }
         return api->disable(dev);
@@ -266,7 +258,7 @@ extern "C"
     static inline int motor_enable(const struct device *dev)
     {
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if(!api || api->enable == NULL) {
+        if (api->enable == NULL) {
             return -ENOSYS;
         }
         return api->enable(dev);
@@ -275,7 +267,7 @@ extern "C"
     static inline int motor_stop(const struct device *dev)
     {
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if(!api || api->stop == NULL) {
+        if (api->stop == NULL) {
             return -ENOSYS;
         }
         return api->stop(dev);
@@ -284,7 +276,7 @@ extern "C"
     static inline const motor_config_t *motor_get_config(const struct device *dev)
     {
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if(!api || !api->get_config) {
+        if (api->get_config == NULL) {
             return NULL;
         }
         return api->get_config(dev);
@@ -293,7 +285,7 @@ extern "C"
     static inline uint32_t motor_get_capabilities(const struct device *dev)
     {
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if(!api || !api->get_capabilities) {
+        if (api->get_capabilities == NULL) {
             return 0;
         }
         return api->get_capabilities(dev);
@@ -302,7 +294,7 @@ extern "C"
     static inline int motor_set_torque(const struct device *dev, float torque)
     {
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if(!api || !api->set_torque) {
+        if (api->set_torque == NULL) {
             return -ENOSYS;
         }
         return api->set_torque(dev, torque);
@@ -311,7 +303,7 @@ extern "C"
     static inline int motor_set_speed(const struct device *dev, float speed)
     {
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if(!api || !api->set_speed) {
+        if (api->set_speed == NULL) {
             return -ENOSYS;
         }
         return api->set_speed(dev, speed);
@@ -320,7 +312,7 @@ extern "C"
     static inline int motor_set_position(const struct device *dev, float position)
     {
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if(!api || !api->set_position) {
+        if (api->set_position == NULL) {
             return -ENOSYS;
         }
         return api->set_position(dev, position);
@@ -328,9 +320,8 @@ extern "C"
 
     static inline void motor_get_report(const struct device *dev, motor_report_t *report)
     {
-        __ASSERT(dev != NULL && report != NULL, "invalid motor report arguments");
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if (!api || !api->get_report) {
+        if (api->get_report == NULL) {
             report->valid_mask = 0U;
             return;
         }
@@ -339,11 +330,8 @@ extern "C"
 
     static inline void motor_get_status(const struct device *dev, motor_status_t *status)
     {
-        if (dev == NULL || status == NULL) {
-            return;
-        }
         const struct motor_driver_api_t *api = (const struct motor_driver_api_t *)dev->api;
-        if (!api || api->get_status == NULL) {
+        if (api->get_status == NULL) {
             status->online = false;
             status->feedback_valid = false;
             status->tx_error = false;
