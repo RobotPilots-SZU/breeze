@@ -116,6 +116,20 @@ extern "C"
         MOTOR_ANGLE_DEVICE_ZERO,       // 相对于设备自身的零点
     } motor_angle_reference_t;
 
+    typedef enum motor_position_kind {
+        MOTOR_POSITION_UNAVAILABLE,
+        MOTOR_POSITION_UNSPECIFIED, // 接口可用，固件的周期等价性未知
+        MOTOR_POSITION_LINEAR,      // 保留范围内的完整目标，包括圈数
+        MOTOR_POSITION_PERIODIC,    // 调用方提供 [origin_deg, origin_deg + period_deg) 内的目标
+    } motor_position_kind_t;
+
+    /** 当前模式下通用 setter 的原生坐标。所有支持的位置命令均以设备零点为基准。 */
+    typedef struct motor_position_domain {
+        motor_position_kind_t kind;
+        float period_deg; // 周期和区间起点仅在 PERIODIC 时有效，均为输出轴度数
+        float origin_deg;
+    } motor_position_domain_t;
+
     typedef struct motor_config
     {
         uint16_t encoder_cpr; // 电机转子每圈编码器计数
@@ -127,6 +141,9 @@ extern "C"
         float torque_min; // 输出轴扭矩，N·m
         float torque_max; // 输出轴扭矩，N·m
         motor_angle_reference_t angle_reference; // get_report().angle 的零点
+        motor_position_domain_t position_command;  // motor_set_position()
+        motor_position_domain_t impedance_position; // motor_set_impedance().position
+        float encoder_period_deg; // 非零时 native_angle 的范围为 [0, encoder_period_deg)，单位为输出轴度
     } motor_config_t;
 
     typedef enum motor_report_valid_mask
@@ -137,10 +154,19 @@ extern "C"
         MOTOR_REPORT_VALID_TEMPERATURE = 1u << 3,
     } motor_report_valid_mask_t;
 
+    /** 有效角度样本的标识，与 angle 同一快照。重复读取不会推进这些字段。 */
+    typedef struct motor_angle_sample {
+        uint64_t timestamp_ms; // 驱动处理该反馈帧时的系统 uptime，毫秒
+        uint32_t sequence; // 每个已接收的角度样本递增，按 uint32_t 回绕
+        uint32_t epoch; // 首帧为 1，角度采样超时或已知编码器基准中断后递增；0 表示无基准
+    } motor_angle_sample_t;
+
     typedef struct motor_report
     {
         float angle; // 输出轴角度，degree
-        float speed; // 输出轴角速度，degree/s
+        float native_angle; // 同帧原生位置折算为输出轴度：编码器相位或设备位置，由 VALID_ANGLE 标记
+        motor_angle_sample_t angle_sample; // VALID_ANGLE 表示样本新鲜；跨 epoch 的差值不代表位移
+        float speed; // 有符号输出轴角速度，degree/s；角度和速度同时有效时来自同一帧
         float torque; // 输出轴扭矩，N·m
         int16_t temp; // 温度，°C
         uint32_t valid_mask;
@@ -186,6 +212,7 @@ extern "C"
         uint8_t tx_data[8];
         motor_rx_data_t rx_data;
         motor_heartbeat_status_t heartbeat_status;
+        motor_angle_sample_t angle_sample;
     } motor_data_t;
 
     /**

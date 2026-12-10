@@ -115,6 +115,21 @@ properties:
       Symmetric motor position limit in 0.001 rad. For example, 12000
       represents limits of -12 to 12 rad. Match the motor configuration.
 
+  command-period-mdeg:
+    type: int
+    description: |
+      Confirmed firmware period of the active position or MIT position command,
+      in output-shaft millidegrees. Set zero for a confirmed linear coordinate.
+      Omit when the firmware's command periodicity is unknown.
+
+  command-origin-mdeg:
+    type: int
+    default: 0
+    description: |
+      Signed lower endpoint of the periodic command interval, in output-shaft
+      millidegrees. The upper endpoint is excluded. The interval must fit the
+      configured position limits.
+
   mit-param-limits:
     type: array
     required: true

@@ -8,6 +8,7 @@
 #define DT_DRV_COMPAT rp_lk_can_motor
 
 #include "lk_protocol.h"
+#include "angle_sample.h"
 #include <zephyr/sys/util_macro.h>
 #include <errno.h>
 #include <string.h>
@@ -104,9 +105,9 @@ static void motor_lk_can_rx_handler(const struct can_frame *frame, void *user_da
 
 	k_spinlock_key_t key = k_spin_lock(&data->lock); // 加锁保护 motor_data
 	uint64_t now = (uint64_t)k_uptime_get();
-	bool had_encoder = motor_rx_has(&data->motor_data.rx_data, MOTOR_RX_VALID_ENCODER) &&
-		now - data->motor_data.heartbeat_status.heartbeat_timestamp <=
-			CONFIG_BLDCM_HEARTBEAT_OFFLINE_TIMEOUT_MS;
+    if (now - data->motor_data.heartbeat_status.heartbeat_timestamp > CONFIG_BLDCM_HEARTBEAT_OFFLINE_TIMEOUT_MS) {
+        data->motor_data.rx_data.valid_mask = 0;
+    }
 	int ret = 0;
 	if (config->control_mode == MOTOR_LK_MODE_SINGLE_CONTROL) {
 		__ASSERT(data->single_data != NULL, "Missing LK single-motor data");
@@ -165,15 +166,16 @@ static void motor_lk_can_rx_handler(const struct can_frame *frame, void *user_da
 		k_spin_unlock(&data->lock, key);
 		return;
 	}
-	if (!had_encoder && !encoder_frame) {
-		data->motor_data.rx_data.valid_mask &= ~MOTOR_RX_VALID_ENCODER;
-	}
 	if (encoder_frame && motor_rx_has(&data->motor_data.rx_data, MOTOR_RX_VALID_ENCODER)) {
-		if (had_encoder) {
+        if (motor_angle_sample_update(&data->motor_data.angle_sample, now, data->encoder_reset)) {
 			motor_lk_update_angle(config, data);
 		} else {
 			data->last_encoder = data->motor_data.rx_data.encoder;
 		}
+        data->encoder_reset = false;
+    } else if (command == SET_ENCODER_ZERO || command == SET_ENCODER_SELF) {
+        data->encoder_reset = true;
+        data->motor_data.rx_data.valid_mask &= ~(MOTOR_RX_VALID_ENCODER | MOTOR_RX_VALID_SPEED);
 	}
 	data->motor_data.heartbeat_status.is_alive = true;
 	data->motor_data.heartbeat_status.heartbeat_timestamp = now;
@@ -402,16 +404,16 @@ static void motor_lk_get_report(const struct device *dev, motor_report_t *report
 	k_spinlock_key_t key = k_spin_lock(&data->lock);
 	const motor_rx_data_t rx_snapshot = data->motor_data.rx_data;
 	report->angle = data->accumulated_angle;
+    report->angle_sample = data->motor_data.angle_sample;
+    bool fresh = !data->encoder_reset && motor_angle_sample_fresh(&report->angle_sample, k_uptime_get());
+    if (fresh) {
+        report->native_angle = data->last_encoder * config->common.encoder_period_deg / config->common.encoder_cpr;
+        report->speed = (float)rx_snapshot.speed / config->common.gear_ratio;
+        report->valid_mask |= MOTOR_REPORT_VALID_ANGLE | MOTOR_REPORT_VALID_SPEED;
+    }
 	k_spin_unlock(&data->lock, key);
 	const motor_rx_data_t *rx = &rx_snapshot;
-	if (motor_rx_has(rx, MOTOR_RX_VALID_ENCODER)) {
-		report->valid_mask |= MOTOR_REPORT_VALID_ANGLE;
-	}
-	if (motor_rx_has(rx, MOTOR_RX_VALID_SPEED)) {
-		report->speed = (float)rx->speed / config->common.gear_ratio;
-		report->valid_mask |= MOTOR_REPORT_VALID_SPEED;
-	}
-	if (motor_rx_has(rx, MOTOR_RX_VALID_TORQUE_CURRENT) &&
+    if (fresh && motor_rx_has(rx, MOTOR_RX_VALID_TORQUE_CURRENT) &&
 	    config->motor_type != MOTOR_LK_TYPE_MS) {
 		report->torque = (float)rx->iq * config->torque_per_current_unit *
 				 config->common.gear_ratio;
@@ -529,6 +531,10 @@ static int motor_lk_can_init(const struct device *dev)
 			.encoder_cpr = (uint16_t)DT_INST_PROP(inst, encoder_cpr), \
 			.gear_ratio = MOTOR_DT_GEAR_RATIO(inst),                              \
 			.position_min = (float)INT32_MIN / (100.0F * MOTOR_DT_GEAR_RATIO(inst)), \
+            .position_command.kind = MOTOR_LK_CONTROL_MODE(inst) == MOTOR_LK_MODE_SINGLE_CONTROL && \
+                MOTOR_LK_TYPE(inst) != MOTOR_LK_TYPE_MS ? MOTOR_POSITION_LINEAR : MOTOR_POSITION_UNAVAILABLE, \
+            .angle_reference = MOTOR_ANGLE_FROM_FIRST_SAMPLE, \
+            .encoder_period_deg = 360.0F / MOTOR_DT_GEAR_RATIO(inst), \
 			.position_max = (float)INT32_MAX / (100.0F * MOTOR_DT_GEAR_RATIO(inst)), \
 			.speed_min = -32768.0F / MOTOR_DT_GEAR_RATIO(inst), .speed_max = 32767.0F / MOTOR_DT_GEAR_RATIO(inst), \
 			.torque_max = MOTOR_LK_CURRENT_LIMIT(inst) * (float)DT_INST_PROP(inst, torque_per_current_unit) / 1000000.0F * MOTOR_DT_GEAR_RATIO(inst), \

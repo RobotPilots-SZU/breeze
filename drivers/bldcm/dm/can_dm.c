@@ -10,6 +10,7 @@
 #define DT_DRV_COMPAT rp_dm_can_motor
 
 #include "dm_protocol.h"
+#include "angle_sample.h"
 #include <zephyr/sys/util_macro.h>
 #include <string.h>
 #include <stddef.h>
@@ -74,7 +75,10 @@ static void motor_dm_can_rx_handler(const struct can_frame *frame, void *user_da
 
         data->motor_data.rx_data = rx;
         data->motor_data.heartbeat_status.is_alive = true;
-        data->motor_data.heartbeat_status.heartbeat_timestamp = (uint64_t)k_uptime_get();
+        uint64_t now = (uint64_t)k_uptime_get();
+        data->motor_data.heartbeat_status.heartbeat_timestamp = now;
+        motor_angle_sample_update(&data->motor_data.angle_sample, now, data->zero_requested);
+        data->zero_requested = false;
 
         k_spin_unlock(&data->lock, key);
     }
@@ -327,6 +331,7 @@ static void motor_dm_get_report(const struct device *dev, motor_report_t *report
 	}
 	k_spinlock_key_t key = k_spin_lock(&data->lock);
 	const motor_rx_data_t rx_snapshot = data->motor_data.rx_data;
+    report->angle_sample = data->motor_data.angle_sample;
 	k_spin_unlock(&data->lock, key);
 	const motor_rx_data_t *rx = &rx_snapshot;
 	if (!motor_rx_has(rx, MOTOR_RX_TYPE_DM)) {
@@ -334,6 +339,7 @@ static void motor_dm_get_report(const struct device *dev, motor_report_t *report
 		return;
 	}
 	report->angle = rx->specific_data.dm.position / config->common.gear_ratio;
+    report->native_angle = report->angle;
 	report->speed = rx->specific_data.dm.velocity / config->common.gear_ratio;
 	report->torque = rx->specific_data.dm.torque * config->common.gear_ratio;
 	report->temp = rx->specific_data.dm.motor_temp;
@@ -377,6 +383,13 @@ static int motor_dm_can_init(const struct device *dev)
 	if (motor_dm_node_id(config) > CAN_STD_ID_MASK) {
 		return -EINVAL;
 	}
+    const motor_position_domain_t *domain = config->control_mode == MOTOR_DM_MODE_MIT ?
+        &config->common.impedance_position : &config->common.position_command;
+    if (domain->kind == MOTOR_POSITION_PERIODIC &&
+        (domain->origin_deg < config->common.position_min ||
+         domain->origin_deg + domain->period_deg > config->common.position_max)) {
+        return -EINVAL;
+    }
 
 	int start_ret = can_start(config->can_dev);
 	if ((start_ret < 0) && (start_ret != -EALREADY)) {
@@ -429,11 +442,22 @@ static int motor_dm_can_init(const struct device *dev)
 
 #define MOTOR_DM_LIMIT_SCALE 1000.0f
 
+/* The firmware's quantization endpoints alone do not establish a command period. */
+#define MOTOR_DM_POSITION_DOMAIN(inst, mode) { \
+    .kind = MOTOR_DM_CONTROL_MODE(inst) != (mode) ? MOTOR_POSITION_UNAVAILABLE : \
+        (!DT_INST_NODE_HAS_PROP(inst, command_period_mdeg) ? MOTOR_POSITION_UNSPECIFIED : \
+         (DT_INST_PROP_OR(inst, command_period_mdeg, 0) > 0 ? MOTOR_POSITION_PERIODIC : MOTOR_POSITION_LINEAR)), \
+    .period_deg = MOTOR_DM_CONTROL_MODE(inst) == (mode) ? DT_INST_PROP_OR(inst, command_period_mdeg, 0) / 1000.0F : 0, \
+    .origin_deg = MOTOR_DM_CONTROL_MODE(inst) == (mode) ? (int32_t)DT_INST_PROP(inst, command_origin_mdeg) / 1000.0F : 0, \
+}
+
 #define MOTOR_DM_DEFINE(inst)                                                                                                                                                      \
 	IF_ENABLED(CONFIG_CAN_RX_MANAGER, (BUILD_ASSERT(CONFIG_BLDCM_INIT_PRIORITY > CONFIG_CAN_RX_MANAGER_INIT_PRIORITY, "RX manager must initialize first");)) \
 	IF_ENABLED(CONFIG_CAN_TX_MANAGER, (BUILD_ASSERT(CONFIG_BLDCM_INIT_PRIORITY > CONFIG_CAN_TX_MANAGER_INIT_PRIORITY, "TX manager must initialize first");)) \
 	BUILD_ASSERT(DT_INST_PROP(inst, encoder_cpr) > 0 && DT_INST_PROP(inst, encoder_cpr) <= UINT16_MAX, "Invalid encoder CPR"); \
 	MOTOR_DT_GEAR_RATIO_ASSERT(inst); \
+    BUILD_ASSERT((int32_t)DT_INST_PROP_OR(inst, command_period_mdeg, 0) >= 0, "Invalid DM command period"); \
+    BUILD_ASSERT(DT_INST_PROP_OR(inst, command_period_mdeg, 0) || !DT_INST_PROP(inst, command_origin_mdeg), "DM command origin requires a period"); \
 	BUILD_ASSERT(DT_INST_PROP(inst, rx_id) >= 0 && DT_INST_PROP(inst, rx_id) <= CAN_STD_ID_MASK, "Invalid RX ID"); \
 	BUILD_ASSERT(DT_INST_PROP(inst, tx_id) >= 0 && DT_INST_PROP(inst, tx_id) <= CAN_STD_ID_MASK, "Invalid TX ID"); \
 	BUILD_ASSERT(DT_INST_PROP(inst, tx_freq) >= 0 && DT_INST_PROP(inst, tx_freq) <= UINT16_MAX, "Invalid TX frequency"); \
@@ -447,6 +471,8 @@ static int motor_dm_can_init(const struct device *dev)
 			.encoder_cpr = (uint16_t)DT_INST_PROP(inst, encoder_cpr), \
 			.gear_ratio = MOTOR_DT_GEAR_RATIO(inst),                              \
 			.angle_reference = MOTOR_ANGLE_DEVICE_ZERO, \
+            .position_command = MOTOR_DM_POSITION_DOMAIN(inst, MOTOR_DM_MODE_POSITION_SPEED), \
+            .impedance_position = MOTOR_DM_POSITION_DOMAIN(inst, MOTOR_DM_MODE_MIT), \
 			.position_min = -(float)(int32_t)DT_INST_PROP(inst, position_limit) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / MOTOR_DT_GEAR_RATIO(inst), \
 			.position_max = (float)(int32_t)DT_INST_PROP(inst, position_limit) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / MOTOR_DT_GEAR_RATIO(inst), \
 			.speed_min = -(float)(int32_t)DT_INST_PROP(inst, velocity_limit) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / MOTOR_DT_GEAR_RATIO(inst), \

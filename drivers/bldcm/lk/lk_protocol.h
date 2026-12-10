@@ -138,6 +138,7 @@ typedef struct motor_lk_data_t {
 	motor_data_t motor_data;
 	motor_lk_single_data_t *single_data;        // 单电机专用数据，仅在单电机控制模式下使用
 	uint16_t last_encoder; ///< 上一有效角度帧的编码器计数。
+    bool encoder_reset; ///< 收到设零回复，下一个角度样本重建基准。
 	float accumulated_angle; ///< 由单圈编码器增量换算的累计输出轴角度，单位 °。
     uint16_t tx_freq;                            // 发送频率，单位Hz，0表示仅手动发送
     struct k_spinlock lock;                     // 保护 motor_data 的自旋锁，防止接收更新和心跳检测冲突

@@ -87,6 +87,7 @@ typedef struct motor_dm_config_t {
 typedef struct motor_dm_data_t
 {
     motor_data_t motor_data;
+    bool zero_requested; ///< 本机已提交设零命令，下一遥测开始新的采样段。
     motor_register_data_t register_data;
     uint16_t tx_freq;                        // 发送频率，单位Hz，0表示仅手动发送
     uint8_t multi_torque_offset;            // 预计算的多电机扭矩帧偏移
@@ -349,7 +350,15 @@ int motor_dm_save_zero_pos(const struct device *dev)
     item.data[6] = 0xFF;
     item.data[7] = 0xFE;     // 达妙电机保存
 
-    return can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
+    int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
+    if (ret == 0) {
+        motor_dm_data_t *data = dev->data;
+        k_spinlock_key_t key = k_spin_lock(&data->lock);
+        data->zero_requested = true;
+        data->motor_data.rx_data.valid_mask = 0;
+        k_spin_unlock(&data->lock, key);
+    }
+    return ret;
 }
 
 /**

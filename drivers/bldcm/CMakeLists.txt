@@ -10,4 +10,5 @@ zephyr_include_directories(
   ./dji
   ./lk
   ./dm
+  ./
 )

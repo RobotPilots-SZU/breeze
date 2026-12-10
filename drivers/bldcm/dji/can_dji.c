@@ -9,6 +9,7 @@
 #define DT_DRV_COMPAT rp_dji_can_motor
 
 #include "dji_protocol.h"
+#include "angle_sample.h"
 #include <drivers/bldcm/bldcm_dji.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/sys/util_macro.h>
@@ -72,9 +73,6 @@ static void motor_dji_can_rx_handler(const struct can_frame *frame, void *user_d
     uint64_t now = (uint64_t)k_uptime_get();
     data->motor_data.heartbeat_status.is_alive = true;
 
-    const bool had_encoder = motor_rx_has(&data->motor_data.rx_data, MOTOR_RX_VALID_ENCODER)
-		&& now - data->motor_data.heartbeat_status.heartbeat_timestamp <= CONFIG_BLDCM_HEARTBEAT_OFFLINE_TIMEOUT_MS;
-
     /* 解析 CAN 帧数据 */
     switch (config->motor_type)
     {
@@ -100,7 +98,7 @@ static void motor_dji_can_rx_handler(const struct can_frame *frame, void *user_d
             break;
         }
     }
-    if (had_encoder) {
+    if (motor_angle_sample_update(&data->motor_data.angle_sample, now, false)) {
         motor_dji_update_angle(config, data);
     } else {
         data->last_encoder = data->motor_data.rx_data.encoder;
@@ -327,9 +325,11 @@ static void motor_dji_get_report(const struct device *dev, motor_report_t *repor
     k_spinlock_key_t key = k_spin_lock(&data->lock);
     const motor_rx_data_t rx_snapshot = data->motor_data.rx_data;
     report->angle = data->accumulated_angle;
+    report->angle_sample = data->motor_data.angle_sample;
     k_spin_unlock(&data->lock, key);
     const motor_rx_data_t *rx = &rx_snapshot;
     if (motor_rx_has(rx, MOTOR_RX_VALID_ENCODER)) {
+        report->native_angle = rx->encoder * config->common.encoder_period_deg / config->common.encoder_cpr;
         report->valid_mask |= MOTOR_REPORT_VALID_ANGLE;
     }
     if (motor_rx_has(rx, MOTOR_RX_VALID_SPEED)) {
@@ -452,6 +452,8 @@ static int motor_dji_can_init(const struct device *dev)
         .common = { \
             .encoder_cpr = (uint16_t)DT_INST_PROP(inst, encoder_cpr), \
             .gear_ratio = MOTOR_DT_GEAR_RATIO(inst), \
+            .angle_reference = MOTOR_ANGLE_FROM_FIRST_SAMPLE, \
+            .encoder_period_deg = 360.0F / MOTOR_DT_GEAR_RATIO(inst), \
 			.speed_min = (float)INT16_MIN * 6.0F / MOTOR_DT_GEAR_RATIO(inst), \
 			.speed_max = (float)INT16_MAX * 6.0F / MOTOR_DT_GEAR_RATIO(inst), \
             .torque_min = -MOTOR_DJI_TORQUE_MAX(inst) * MOTOR_DT_GEAR_RATIO(inst), \
