@@ -515,8 +515,8 @@ static int motor_lk_can_init(const struct device *dev)
 	IF_ENABLED(CONFIG_CAN_RX_MANAGER, (BUILD_ASSERT(CONFIG_BLDCM_INIT_PRIORITY > CONFIG_CAN_RX_MANAGER_INIT_PRIORITY, "RX manager must initialize first");)) \
 	IF_ENABLED(CONFIG_CAN_TX_MANAGER, (BUILD_ASSERT(CONFIG_BLDCM_INIT_PRIORITY > CONFIG_CAN_TX_MANAGER_INIT_PRIORITY, "TX manager must initialize first");)) \
 	BUILD_ASSERT(DT_INST_PROP(inst, encoder_cpr) > 0 && DT_INST_PROP(inst, encoder_cpr) <= UINT16_MAX, "Invalid encoder CPR"); \
-	BUILD_ASSERT(DT_INST_PROP(inst, gear_ratio) > 0 && DT_INST_PROP(inst, gear_ratio) <= UINT8_MAX, "Invalid gear ratio"); \
-	BUILD_ASSERT(DT_INST_PROP(inst, torque_per_current_unit_micro_nm) > 0, "Invalid torque/current coefficient"); \
+	MOTOR_DT_GEAR_RATIO_ASSERT(inst); \
+	BUILD_ASSERT(DT_INST_PROP(inst, torque_per_current_unit) > 0, "Invalid torque/current coefficient"); \
 	BUILD_ASSERT(DT_INST_PROP(inst, rx_id) >= 0 && DT_INST_PROP(inst, rx_id) <= CAN_STD_ID_MASK, "Invalid RX ID"); \
 	BUILD_ASSERT(DT_INST_PROP(inst, tx_id) >= 0 && DT_INST_PROP(inst, tx_id) <= CAN_STD_ID_MASK, "Invalid TX ID"); \
 	BUILD_ASSERT(DT_INST_PROP(inst, tx_freq) >= 0 && DT_INST_PROP(inst, tx_freq) <= UINT16_MAX, "Invalid TX frequency"); \
@@ -527,19 +527,19 @@ static int motor_lk_can_init(const struct device *dev)
 	static const motor_lk_config_t motor_lk_cfg_##inst = {                                   \
 		.common = {                                                                             \
 			.encoder_cpr = (uint16_t)DT_INST_PROP(inst, encoder_cpr), \
-			.gear_ratio = (uint8_t)DT_INST_PROP(inst, gear_ratio),                              \
-			.position_min = (float)INT32_MIN / (100.0F * DT_INST_PROP(inst, gear_ratio)), \
-			.position_max = (float)INT32_MAX / (100.0F * DT_INST_PROP(inst, gear_ratio)), \
-			.speed_min = -32768.0F / (float)DT_INST_PROP(inst, gear_ratio), .speed_max = 32767.0F / (float)DT_INST_PROP(inst, gear_ratio), \
-			.torque_max = MOTOR_LK_CURRENT_LIMIT(inst) * (float)DT_INST_PROP(inst, torque_per_current_unit_micro_nm) / 1000000.0F * (float)DT_INST_PROP(inst, gear_ratio), \
-			.torque_min = -MOTOR_LK_CURRENT_LIMIT(inst) * (float)DT_INST_PROP(inst, torque_per_current_unit_micro_nm) / 1000000.0F * (float)DT_INST_PROP(inst, gear_ratio), \
+			.gear_ratio = MOTOR_DT_GEAR_RATIO(inst),                              \
+			.position_min = (float)INT32_MIN / (100.0F * MOTOR_DT_GEAR_RATIO(inst)), \
+			.position_max = (float)INT32_MAX / (100.0F * MOTOR_DT_GEAR_RATIO(inst)), \
+			.speed_min = -32768.0F / MOTOR_DT_GEAR_RATIO(inst), .speed_max = 32767.0F / MOTOR_DT_GEAR_RATIO(inst), \
+			.torque_max = MOTOR_LK_CURRENT_LIMIT(inst) * (float)DT_INST_PROP(inst, torque_per_current_unit) / 1000000.0F * MOTOR_DT_GEAR_RATIO(inst), \
+			.torque_min = -MOTOR_LK_CURRENT_LIMIT(inst) * (float)DT_INST_PROP(inst, torque_per_current_unit) / 1000000.0F * MOTOR_DT_GEAR_RATIO(inst), \
 		},                                                                                     \
 		.tx_id = (uint16_t)DT_INST_PROP(inst, tx_id),                                      \
 		.rx_id = (uint16_t)DT_INST_PROP(inst, rx_id),                                      \
 		.motor_label = DT_INST_PROP(inst, label),                                          \
 		.motor_type = (motor_lk_type_t)MOTOR_LK_TYPE(inst),                               \
 		.control_mode = (motor_lk_control_mode_t)MOTOR_LK_CONTROL_MODE(inst),             \
-		.torque_per_current_unit = (float)DT_INST_PROP(inst, torque_per_current_unit_micro_nm) / 1000000.0F, \
+		.torque_per_current_unit = (float)DT_INST_PROP(inst, torque_per_current_unit) / 1000000.0F, \
 		.can_dev = DEVICE_DT_GET(DT_INST_PHANDLE(inst, can_bus)),                          \
 		IF_ENABLED(CONFIG_CAN_RX_MANAGER, ( \
             .rx_mgr = DEVICE_DT_GET(DT_INST_PHANDLE(inst, rx_manager)), \

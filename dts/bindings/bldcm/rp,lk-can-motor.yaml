@@ -72,19 +72,26 @@ properties:
     description: |
       Number of encoder counts per revolution for the motor.
 
-  gear-ratio:
+  gear-ratio-numerator:
     type: int
     required: true
     description: |
-      Motor speed divided by output shaft speed; for a 19:1 reduction use 19.
+      Positive numerator of motor speed divided by output shaft speed.
+      For a 19:1 reduction use 19 with denominator 1.
 
-  torque-per-current-unit-micro-nm:
+  gear-ratio-denominator:
+    type: int
+    required: true
+    description: |
+      Positive denominator of motor speed divided by output shaft speed.
+
+  torque-per-current-unit:
     type: int
     required: true
     description: |
       Motor-shaft torque in micro N·m per signed protocol current unit.
       Calibrate for the motor and controller, including the current encoding.
-      The driver multiplies by gear-ratio for output-shaft torque. The same
+      The driver multiplies by the gear ratio for output-shaft torque. The same
       coefficient is used for current commands and reported current feedback.
 
   tx-freq:

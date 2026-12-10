@@ -16,6 +16,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#define MOTOR_DT_GEAR_RATIO(inst) \
+    ((float)DT_INST_PROP(inst, gear_ratio_numerator) / \
+     (float)DT_INST_PROP(inst, gear_ratio_denominator))
+
+#define MOTOR_DT_GEAR_RATIO_ASSERT(inst) \
+    BUILD_ASSERT((int32_t)DT_INST_PROP(inst, gear_ratio_numerator) > 0 && \
+                 (int32_t)DT_INST_PROP(inst, gear_ratio_denominator) > 0, \
+                 "Gear ratio numerator and denominator must be positive")
+
 #ifdef __cplusplus
 extern "C"
 {
@@ -110,7 +119,7 @@ extern "C"
     typedef struct motor_config
     {
         uint16_t encoder_cpr; // 电机转子每圈编码器计数
-        uint8_t gear_ratio; // 电机转速 / 输出轴转速
+        float gear_ratio; // 电机转速 / 输出轴转速
         float position_min; // 输出轴位置，degree
         float position_max; // 输出轴位置，degree
         float speed_min; // 输出轴角速度，degree/s

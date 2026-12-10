@@ -734,7 +734,7 @@ int motor_lk_single_speed_control(const struct device *dev, float target_speed_c
 
 	int16_t iq = clamp(iq_control, -2048, 2048); // 电机的速度控制范围因电机而异
 
-    uint8_t gear_ratio = config->common.gear_ratio;
+    float gear_ratio = config->common.gear_ratio;
     int32_t speed_control = motor_lk_saturate_i32(100.0F * target_speed_control * gear_ratio);
 
     k_spinlock_key_t key = k_spin_lock(&data->lock);
@@ -768,7 +768,7 @@ void motor_lk_single_multi_turn_position_control_1(const struct device *dev, flo
     }
     motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
 
-    uint8_t gear_ratio = config->common.gear_ratio;
+    float gear_ratio = config->common.gear_ratio;
     int32_t angle_control = motor_lk_saturate_i32(100.0F * target_angle * gear_ratio);
 
     k_spinlock_key_t key = k_spin_lock(&data->lock);
@@ -802,7 +802,7 @@ void motor_lk_single_multi_turn_position_control_2(const struct device *dev, flo
     }
     motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
 
-    uint8_t gear_ratio = config->common.gear_ratio;
+    float gear_ratio = config->common.gear_ratio;
     int32_t angle_control = motor_lk_saturate_i32(100.0F * target_angle * gear_ratio);
     uint16_t max_speed = (uint16_t)CLAMP(gear_ratio * target_max_speed, 0.0F, (float)UINT16_MAX);
 
@@ -834,7 +834,7 @@ void motor_lk_single_single_turn_position_control_1(const struct device *dev, bo
     }
     motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
 
-    uint8_t gear_ratio = config->common.gear_ratio;
+    float gear_ratio = config->common.gear_ratio;
     uint32_t angle_control = motor_lk_saturate_u32(100.0F * target_angle * gear_ratio);
 
     k_spinlock_key_t key = k_spin_lock(&data->lock);
@@ -866,7 +866,7 @@ void motor_lk_single_single_turn_position_control_2(const struct device *dev, bo
         return;
     }
     motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
-    uint8_t gear_ratio = config->common.gear_ratio;
+    float gear_ratio = config->common.gear_ratio;
     uint32_t angle_control = motor_lk_saturate_u32(100.0F * target_angle * gear_ratio);
     uint16_t max_speed = (uint16_t)CLAMP(gear_ratio * target_max_speed, 0.0F, (float)UINT16_MAX);
 
@@ -898,7 +898,7 @@ void motor_lk_single_incremental_position_control_1(const struct device *dev,
     }
     motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
 
-    uint8_t gear_ratio = config->common.gear_ratio;
+    float gear_ratio = config->common.gear_ratio;
     int32_t angle_increment = motor_lk_saturate_i32(100.0F * target_angle_increment * gear_ratio);
 
     k_spinlock_key_t key = k_spin_lock(&data->lock);
@@ -930,7 +930,7 @@ void motor_lk_single_incremental_position_control_2(const struct device *dev,
         return;
     }
     motor_lk_data_t *data = (motor_lk_data_t *)dev->data;
-    uint8_t gear_ratio = config->common.gear_ratio;
+    float gear_ratio = config->common.gear_ratio;
     int32_t angle_increment = motor_lk_saturate_i32(100.0F * target_angle_increment * gear_ratio);
     uint16_t max_speed = (uint16_t)CLAMP(gear_ratio * target_max_speed, 0.0F, (float)UINT16_MAX);
 
@@ -1008,7 +1008,7 @@ int motor_lk_multi_speed_control(const struct device *dev, float target_speed_va
         return -EINVAL;
     }
 
-    uint8_t gear_ratio = config->common.gear_ratio;
+    float gear_ratio = config->common.gear_ratio;
 
     int16_t speed_value = (int16_t)CLAMP(target_speed_value * gear_ratio,
                                         -(float)SPEEDVALUE_MAX, (float)(SPEEDVALUE_MAX - 1));
@@ -1040,7 +1040,7 @@ int motor_lk_multi_position_control(const struct device *dev, float target_angle
     if (!isfinite(target_angle_value)) {
         return -EINVAL;
     }
-    uint8_t gear_ratio = config->common.gear_ratio;
+    float gear_ratio = config->common.gear_ratio;
     int32_t angle_value = (int32_t)CLAMP(target_angle_value * gear_ratio,
                                         -(float)POSITVALUE_MAX, (float)(POSITVALUE_MAX - 1));
     key = k_spin_lock(&data->lock);

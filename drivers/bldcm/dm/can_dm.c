@@ -433,7 +433,7 @@ static int motor_dm_can_init(const struct device *dev)
 	IF_ENABLED(CONFIG_CAN_RX_MANAGER, (BUILD_ASSERT(CONFIG_BLDCM_INIT_PRIORITY > CONFIG_CAN_RX_MANAGER_INIT_PRIORITY, "RX manager must initialize first");)) \
 	IF_ENABLED(CONFIG_CAN_TX_MANAGER, (BUILD_ASSERT(CONFIG_BLDCM_INIT_PRIORITY > CONFIG_CAN_TX_MANAGER_INIT_PRIORITY, "TX manager must initialize first");)) \
 	BUILD_ASSERT(DT_INST_PROP(inst, encoder_cpr) > 0 && DT_INST_PROP(inst, encoder_cpr) <= UINT16_MAX, "Invalid encoder CPR"); \
-	BUILD_ASSERT(DT_INST_PROP(inst, gear_ratio) > 0 && DT_INST_PROP(inst, gear_ratio) <= UINT8_MAX, "Invalid gear ratio"); \
+	MOTOR_DT_GEAR_RATIO_ASSERT(inst); \
 	BUILD_ASSERT(DT_INST_PROP(inst, rx_id) >= 0 && DT_INST_PROP(inst, rx_id) <= CAN_STD_ID_MASK, "Invalid RX ID"); \
 	BUILD_ASSERT(DT_INST_PROP(inst, tx_id) >= 0 && DT_INST_PROP(inst, tx_id) <= CAN_STD_ID_MASK, "Invalid TX ID"); \
 	BUILD_ASSERT(DT_INST_PROP(inst, tx_freq) >= 0 && DT_INST_PROP(inst, tx_freq) <= UINT16_MAX, "Invalid TX frequency"); \
@@ -445,14 +445,14 @@ static int motor_dm_can_init(const struct device *dev)
 	static const motor_dm_config_t motor_dm_cfg_##inst = {                                      \
 		.common = {                                                                             \
 			.encoder_cpr = (uint16_t)DT_INST_PROP(inst, encoder_cpr), \
-			.gear_ratio = (uint8_t)DT_INST_PROP(inst, gear_ratio),                              \
+			.gear_ratio = MOTOR_DT_GEAR_RATIO(inst),                              \
 			.angle_reference = MOTOR_ANGLE_DEVICE_ZERO, \
-			.position_min = -(float)(int32_t)DT_INST_PROP(inst, position_limit) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / (float)DT_INST_PROP(inst, gear_ratio), \
-			.position_max = (float)(int32_t)DT_INST_PROP(inst, position_limit) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / (float)DT_INST_PROP(inst, gear_ratio), \
-			.speed_min = -(float)(int32_t)DT_INST_PROP(inst, velocity_limit) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / (float)DT_INST_PROP(inst, gear_ratio), \
-			.speed_max = (float)(int32_t)DT_INST_PROP(inst, velocity_limit) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / (float)DT_INST_PROP(inst, gear_ratio), \
-			.torque_min = -(float)(int32_t)DT_INST_PROP(inst, torque_limit) / MOTOR_DM_LIMIT_SCALE * (float)DT_INST_PROP(inst, gear_ratio), \
-			.torque_max = (float)(int32_t)DT_INST_PROP(inst, torque_limit) / MOTOR_DM_LIMIT_SCALE * (float)DT_INST_PROP(inst, gear_ratio), \
+			.position_min = -(float)(int32_t)DT_INST_PROP(inst, position_limit) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / MOTOR_DT_GEAR_RATIO(inst), \
+			.position_max = (float)(int32_t)DT_INST_PROP(inst, position_limit) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / MOTOR_DT_GEAR_RATIO(inst), \
+			.speed_min = -(float)(int32_t)DT_INST_PROP(inst, velocity_limit) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / MOTOR_DT_GEAR_RATIO(inst), \
+			.speed_max = (float)(int32_t)DT_INST_PROP(inst, velocity_limit) / MOTOR_DM_LIMIT_SCALE * 57.295779513F / MOTOR_DT_GEAR_RATIO(inst), \
+			.torque_min = -(float)(int32_t)DT_INST_PROP(inst, torque_limit) / MOTOR_DM_LIMIT_SCALE * MOTOR_DT_GEAR_RATIO(inst), \
+			.torque_max = (float)(int32_t)DT_INST_PROP(inst, torque_limit) / MOTOR_DM_LIMIT_SCALE * MOTOR_DT_GEAR_RATIO(inst), \
 		},                                                                                     \
 		.tx_id = (uint16_t)DT_INST_PROP(inst, tx_id),                                      \
 		.rx_id = (uint16_t)DT_INST_PROP(inst, rx_id),                                      \

@@ -41,7 +41,8 @@
         control-mode = "torque";
         tx-freq = <1000>;
         encoder-cpr = <8192>;
-        gear-ratio = <19>;
+        gear-ratio-numerator = <19>;
+        gear-ratio-denominator = <1>;
     };
 
     chassis_fr:motor2{
@@ -57,7 +58,8 @@
         control-mode = "torque";
         tx-freq = <1000>;
         encoder-cpr = <8192>;
-        gear-ratio = <19>;
+        gear-ratio-numerator = <19>;
+        gear-ratio-denominator = <1>;
     };
 
     arm_joint1:motor3{
@@ -71,8 +73,9 @@
         motor-type = "mg";
         label = "arm_joint1";
         encoder-cpr = <65535>;
-        gear-ratio = <6>;
-        torque-per-current-unit-micro-nm = <500>; // Example only: calibrate for the motor and controller.
+        gear-ratio-numerator = <6>;
+        gear-ratio-denominator = <1>;
+        torque-per-current-unit = <500>; // Example only: calibrate for the motor and controller.
         tx-freq = <1000>;
         control-mode = "multi_torque";
     };
@@ -90,7 +93,8 @@
         control-mode = "mit";
         tx-freq = <1000>;
         encoder-cpr = <65535>;
-        gear-ratio = <9>;
+        gear-ratio-numerator = <9>;
+        gear-ratio-denominator = <1>;
         velocity-limit = <45000>;          // 这里的整数都要除以1000才是实际的上限，必须与上位机的值对应
         torque-limit = <54000>;
         position-limit = <3141>;

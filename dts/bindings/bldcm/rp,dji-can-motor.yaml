@@ -73,11 +73,18 @@ properties:
     description: |
       Number of encoder counts per revolution for the motor.
 
-  gear-ratio:
+  gear-ratio-numerator:
     type: int
     required: true
     description: |
-      Motor speed divided by output shaft speed; for a 19:1 reduction use 19.
+      Positive numerator of motor speed divided by output shaft speed.
+      For a 19:1 reduction use 19 with denominator 1.
+
+  gear-ratio-denominator:
+    type: int
+    required: true
+    description: |
+      Positive denominator of motor speed divided by output shaft speed.
 
   tx-freq:
     type: int
