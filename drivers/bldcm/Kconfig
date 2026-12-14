@@ -35,7 +35,8 @@ config BLDCM_INIT_PRIORITY
         range 0 99
         help
             Device init priority for motor drivers.
-            Must be greater (later) than the CAN controller init priority.
+            Must be greater (later) than the CAN controller and enabled CAN
+            manager init priorities.
 
 config BLDCM_LOG_LEVEL
     int "BLDCM log level"

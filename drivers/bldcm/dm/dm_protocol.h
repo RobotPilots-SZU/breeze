@@ -16,6 +16,8 @@ extern "C" {
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/can.h>
+#include <zephyr/sys/byteorder.h>
+#include <string.h>
 
 
 #ifdef CONFIG_CAN_RX_MANAGER
@@ -43,33 +45,34 @@ LOG_MODULE_REGISTER(motor_dm_can);
 #define DM80_MAX_CURRENT 41     // dm80最大相电流，单位A
 #define DM100_MAX_CURRENT 100   // dm100最大相电流，单位A
 
-typedef struct dm_param_t
+/** @brief 固件的线性量化端点，位置为 rad，速度为 rad/s，扭矩为 N·m。 */
+typedef struct motor_dm_parameter_limits_t
 {
-    float vel_max;
-    float vel_min;
-    float tq_max;
-    float tq_min;
-    float pos_max;
-    float pos_min;
+    float velocity_max; // rad/s
+    float velocity_min; // rad/s
+    float torque_max; // N·m
+    float torque_min; // N·m
+    float position_max; // rad
+    float position_min; // rad
     float kp_max;
     float kp_min;
     float kd_max;
     float kd_min;
-} dm_param_t;
+} motor_dm_parameter_limits_t;
 
 /*
  * motor-id: DTS string -> const char*
  * control-mode: DTS enum -> DT_ENUM_IDX
  */
-typedef struct motor_dm_cfg_t {
-    uint16_t tx_id;
-    uint16_t rx_id;
-    int8_t motor_type;
+/** @brief 达妙电机的设备树配置。量化端点必须与电机调试助手中的设置一致。 */
+typedef struct motor_dm_config_t {
+    motor_config_t common;
+    uint16_t tx_id; ///< 完整控制帧 ID，为 CAN_ID、CAN_ID + 0x100 或 CAN_ID + 0x200。
+    uint16_t rx_id; ///< 电机配置的 Master ID，用于过滤反馈帧。
+    motor_dm_type_t motor_type;
     const char *motor_label;
-    int8_t control_mode;
-    uint16_t motor_encoder;
-    uint8_t transmission_ratio;
-    const dm_param_t param_limit;           // 上位机设定的参数限幅，必须要和固件对应起来！！！
+    motor_dm_mode_t control_mode;
+    const motor_dm_parameter_limits_t parameter_limits;           // 上位机设定的参数限幅，必须要和固件对应起来！！！
     const struct device *can_dev;
 #if defined(CONFIG_CAN_RX_MANAGER)
     const struct device *rx_mgr;            // 可选：接收管理器
@@ -77,19 +80,18 @@ typedef struct motor_dm_cfg_t {
 #if defined(CONFIG_CAN_TX_MANAGER)
     const struct device *tx_mgr;            // 可选：发送管理器
 #endif
-} motor_dm_cfg_t;
+} motor_dm_config_t;
 
 
+/** @brief 达妙驱动的收发缓存、最近一次读寄存器回复和心跳状态。 */
 typedef struct motor_dm_data_t
 {
-    smotor_data_t motor_data;
-    rw_reg_t reg_info;
-    uint16_t Tx_feq;                        // 发送频率，单位Hz，0表示仅手动发送
+    motor_data_t motor_data;
+    bool zero_requested; ///< 本机已提交设零命令，下一遥测开始新的采样段。
+    motor_register_data_t register_data;
+    uint16_t tx_freq;                        // 发送频率，单位Hz，0表示仅手动发送
+    uint8_t multi_torque_offset;            // 预计算的多电机扭矩帧偏移
     struct k_spinlock lock;                 // 保护 motor_data 的自旋锁，防止接收更新和心跳检测冲突
-    bool registered;
-#if defined(CONFIG_CAN_RX_MANAGER)
-    int rxmanager_slot_id;                  // CAN RX管理器 槽位ID
-#endif
 
 #if defined(CONFIG_BLDCM_HEARTBEAT_AUTOCHECK)
     const struct device *dev_self;          // 指向自身设备的指针，用于心跳自动检测
@@ -97,15 +99,28 @@ typedef struct motor_dm_data_t
 #endif
 } motor_dm_data_t;
 
+/** @brief 从单电机控制帧 ID 去掉模式偏移，取得电机配置的 CAN_ID。 */
+static inline uint16_t motor_dm_node_id(const motor_dm_config_t *config)
+{
+    switch (config->control_mode) {
+    case MOTOR_DM_MODE_POSITION_SPEED:
+        return config->tx_id - 0x100U;
+    case MOTOR_DM_MODE_SPEED:
+        return config->tx_id - 0x200U;
+    default:
+        return config->tx_id;
+    }
+}
 
 typedef enum {
     DM_CMD_RW_REG_ID = 0x7FF,                  // 达妙读写寄存器的报文ID
     DM_CMD_R_REG = 0x33,                      // 读寄存器命令字
     DM_CMD_W_REG = 0x55,                      // 写寄存器命令字
     DM_CMD_STORE = 0xAA,                        // 存储命令字
-} dm_cmd_id_e;
+} motor_dm_command_id_t;
 
 
+/** @brief 将无符号量化码映射回闭区间 [xmin, xmax]。 */
 static inline float uint_to_float(uint16_t x_uint, float xmin, float xmax, uint8_t bit)
 {
     float span = xmax - xmin;
@@ -114,6 +129,7 @@ static inline float uint_to_float(uint16_t x_uint, float xmin, float xmax, uint8
     return x_float;
 }
 
+/** @brief 限幅后将物理量映射到 bit 位无符号码，向零截断。 */
 static inline uint16_t float_to_uint(float x, float xmin, float xmax, uint8_t bit)
 {
     if (x < xmin) {
@@ -129,106 +145,65 @@ static inline uint16_t float_to_uint(float x, float xmin, float xmax, uint8_t bi
 
 /*---------------------------------------------------dm_receive_protocol----------------------------------------------------- */
 
-static inline int motor_dm_rev_data(struct device *dev, const struct can_frame *frame)
+/**
+ * @brief 解码《调试助手使用说明书》V1.4 §4.1 的达妙反馈。
+ * @param config 电机配置，包含与固件一致的量化端点。
+ * @param[out] rx 保存 16/12/12 位位置、速度和扭矩原始码及物理值的快照。
+ * @param frame 已校验的 8 字节 Master ID 数据帧。
+ * @note data[0] 高四位为状态码，末两字节为 MOS 和电机线圈平均温度（°C）。
+ *       通用原始字段 iq 在此保存扭矩码。
+ */
+static inline void motor_dm_receive_data(const motor_dm_config_t *config, motor_rx_data_t *rx,
+                                    const struct can_frame *frame)
 {
-    motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
-    motor_dm_cfg_t *cfg = (motor_dm_cfg_t *)dev->config;
-    if(data == NULL || frame == NULL || cfg == NULL) {
-        LOG_ERR("[dm_motor_err] Invalid arguments to motor_dm_revdata");
-        return -EINVAL;
-    }
-
-    data->motor_data.rx_data.specific_data.dm.errState = (uint8_t)(frame->data[0] >> 4);
-    data->motor_data.rx_data.encoder = (uint16_t)((frame->data[1] << 8) | frame->data[2]);
-    data->motor_data.rx_data.speed = (int16_t)(frame->data[3] << 4 | frame->data[4] >> 4);
-    data->motor_data.rx_data.iq = (int16_t)(((frame->data[4] & 0x0F) << 8) | frame->data[5]);
-    data->motor_data.rx_data.valid_mask = (uint32_t)(MOTOR_RX_VALID_IQ |
+    rx->specific_data.dm.error_state = (uint8_t)(frame->data[0] >> 4);
+    rx->specific_data.dm.mos_temp = frame->data[6];
+    rx->specific_data.dm.motor_temp = frame->data[7];
+    rx->encoder = (uint16_t)((frame->data[1] << 8) | frame->data[2]);
+    rx->speed = (int16_t)(frame->data[3] << 4 | frame->data[4] >> 4);
+    rx->iq = (int16_t)(((frame->data[4] & 0x0F) << 8) | frame->data[5]);
+    rx->valid_mask = (uint32_t)(MOTOR_RX_VALID_TORQUE_CURRENT |
                                                      MOTOR_RX_VALID_SPEED |
                                                      MOTOR_RX_VALID_ENCODER |
-                                                     MOTOR_DM);
-    data->motor_data.rx_data.specific_data.dm.vel_real =
-        uint_to_float(data->motor_data.rx_data.speed, cfg->param_limit.vel_min, cfg->param_limit.vel_max, 12);
-    data->motor_data.rx_data.specific_data.dm.pos_real =
-        uint_to_float(data->motor_data.rx_data.encoder, cfg->param_limit.pos_min, cfg->param_limit.pos_max, 16);
-    data->motor_data.rx_data.specific_data.dm.iq_real =
-        uint_to_float(data->motor_data.rx_data.iq, cfg->param_limit.tq_min, cfg->param_limit.tq_max, 12);
-    return 0;
+                                                     MOTOR_RX_TYPE_DM);
+    rx->specific_data.dm.velocity =
+        uint_to_float(rx->speed, config->parameter_limits.velocity_min, config->parameter_limits.velocity_max, 12) *
+        57.295779513F;
+    rx->specific_data.dm.position =
+        uint_to_float(rx->encoder, config->parameter_limits.position_min, config->parameter_limits.position_max, 16) *
+        57.295779513F;
+    rx->specific_data.dm.torque =
+        uint_to_float(rx->iq, config->parameter_limits.torque_min, config->parameter_limits.torque_max, 12);
 }
 
 /**
- * @brief 达妙电机读取寄存器返回数据的解析函数
- *
- * @param frame
- * @return rw_reg_t*
+ * @brief 提取寄存器读取回复中的节点 ID、寄存器地址和原始数据。
+ * @param[out] register_data 最近一次读取回复的快照。
+ * @param frame 8 字节读取回复，值保留为线上的小端字节序。
  */
-static inline bool motor_dm_readreg_back(rw_reg_t *reg_data, const struct can_frame *frame)
+static inline void motor_dm_readreg_back(motor_register_data_t *register_data, const struct can_frame *frame)
 {
-    if (reg_data == NULL || frame == NULL) {
-        LOG_ERR("[dm_motor_err] Invalid arguments to readreg back function");
-        return false;
-    }
-    if(frame->data[2] != DM_CMD_R_REG)
-    {
-        LOG_ERR("[dm_motor_err] Received CAN frame is not a read register response");
-        return false;
-    }
-    reg_data->CANID = frame->data[0] | (frame->data[1] << 8);
+    register_data->can_id = frame->data[0] | (frame->data[1] << 8);
 
-    reg_data->reg_addr = frame->data[3];
-    reg_data->data[0] = frame->data[4];
-    reg_data->data[1] = frame->data[5];
-    reg_data->data[2] = frame->data[6];
-    reg_data->data[3] = frame->data[7];
-    return true;
-}
-
-/**
- * @brief 达妙电机写寄存器返回数据的解析函数
- *
- * @param frame
- * @return rw_reg_t*
- */
-static inline bool motor_dm_writereg_back(rw_reg_t *reg_data, const struct can_frame *frame)
-{
-    if (reg_data == NULL || frame == NULL) {
-        LOG_ERR("[dm_motor_err] Invalid arguments to writereg back function");
-        return false;
-    }
-    if(frame->data[2] != DM_CMD_W_REG)
-    {
-        LOG_ERR("[dm_motor_err] Received CAN frame is not a write register response");
-        return false;
-    }
-    reg_data->CANID = frame->data[0] | (frame->data[1] << 8);
-
-    reg_data->reg_addr = frame->data[3];         // 注意这里返回的是寄存器设置的值，不是实际值
-    reg_data->data[0] = frame->data[4];
-    reg_data->data[1] = frame->data[5];
-    reg_data->data[2] = frame->data[6];
-    reg_data->data[3] = frame->data[7];
-    return true;
+    register_data->register_address = frame->data[3];
+    register_data->data[0] = frame->data[4];
+    register_data->data[1] = frame->data[5];
+    register_data->data[2] = frame->data[6];
+    register_data->data[3] = frame->data[7];
 }
 
 /**
  * @brief 达妙电机存储寄存器返回数据的解析函数
  *
- * @param frame
- * @return void
+ * @param frame 寄存器存储回复。字节 3 为 1 时表示成功。
  */
 static inline void motor_dm_storereg_back(const struct can_frame *frame)
 {
-    if (frame == NULL) {
-        LOG_ERR("[dm_motor_err] Invalid arguments to storereg back function");
-        return;
+    if (frame->data[3] != 1U) {
+        /* The nonblocking store API cannot return the motor's rejection. */
+        unsigned int can_id = frame->data[0] | (frame->data[1] << 8);
+        LOG_WRN_RATELIMIT_RATE(1000, "DM register store rejected (CAN ID 0x%04X)", can_id);
     }
-    uint16_t canID = frame->data[0] | (frame->data[1] << 8);
-    if(frame->data[3] == 1 && frame->data[2] == DM_CMD_STORE)
-    {
-        LOG_INF("[dm_motor_info] Store register successfully, motor ID: 0x%04X", canID);
-        return;
-    }
-    LOG_ERR("[dm_motor_err] Failed to store register, motor ID: 0x%04X", canID);
-    return;
 }
 
 /*---------------------------------------------------dm_single_control_api----------------------------------------------------- */
@@ -237,124 +212,85 @@ static inline void motor_dm_storereg_back(const struct can_frame *frame)
 static void motor_dm_one_shot_cb(const struct device *dev, int error, void *user_data)
 {
     ARG_UNUSED(dev);
-    ARG_UNUSED(error);
     ARG_UNUSED(user_data);
+    if (error != 0) {
+        /* Completion errors cannot be returned by the nonblocking command API. */
+        LOG_WRN_RATELIMIT_RATE(1000, "DM CAN command transmission failed: %d", error);
+    }
 }
 
-/**
- * @brief 达妙电机读寄存器的数据
- *
- * @param dev
- * @param reg_addr 寄存器的地址
- * @return int
- */
-static inline int motor_dm_read_register(const struct device *dev, uint8_t reg_addr)
+extern const motor_driver_api_t motor_dm_can_api;
+
+static inline const motor_dm_config_t *motor_dm_config(const struct device *dev)
 {
-    motor_dm_cfg_t *cfg = (motor_dm_cfg_t *)dev->config;
-    if(cfg == NULL)
-    {
-        LOG_ERR("[dm_motor_err] Device config is NULL");
-        return -EINVAL;
-    }
+    __ASSERT(dev != NULL && dev->api == &motor_dm_can_api, "Expected a DM motor device");
+    return dev->config;
+}
+
+int motor_dm_read_register(const struct device *dev, uint8_t register_address)
+{
+    const motor_dm_config_t *config = motor_dm_config(dev);
+    const uint16_t node_id = motor_dm_node_id(config);
     struct can_frame item = {0};
     item.flags = 0;
     item.dlc = 8;
     item.id = DM_CMD_RW_REG_ID;     // 达妙读写寄存器的报文ID
-    item.data[0] = (cfg->tx_id) & 0xFF;             // CANID的低8位
-    item.data[1] = ((cfg->tx_id) >> 8) & 0xFF;    // CANID的高8位
+    sys_put_le16(node_id, item.data);
     item.data[2] = DM_CMD_R_REG;                          // 读取寄存器命令字
-    item.data[3] = reg_addr;                      // 寄存器地址
+    item.data[3] = register_address;                      // 寄存器地址
 
-    int ret = can_send(cfg->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("[dm_motor_err] Failed to send read register command: %d", ret);
-    }
-    return ret;
+    return can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
 }
 
-/**
- * @brief 写入寄存器数据
- *
- * @param dev
- * @param reg_addr 寄存器地址
- * @param data 要写入的数据
- * @return int
- */
-static inline int motor_dm_write_register(const struct device *dev, uint8_t reg_addr, uint32_t data)
+int motor_dm_write_register(const struct device *dev, uint8_t register_address, uint32_t data)
 {
-    motor_dm_cfg_t *cfg = (motor_dm_cfg_t *)dev->config;
-    if(cfg == NULL)
-    {
-        LOG_ERR("[dm_motor_err] Device config is NULL");
-        return -EINVAL;
-    }
+    const motor_dm_config_t *config = motor_dm_config(dev);
     struct can_frame item = {0};
     item.flags = 0;
     item.dlc = 8;
     item.id = DM_CMD_RW_REG_ID;     // 达妙读写寄存器的报文ID
-    item.data[0] = (cfg->tx_id) & 0xFF;             // CANID的低8位
-    item.data[1] = ((cfg->tx_id) >> 8) & 0xFF;    // CANID的高8位
+    sys_put_le16(motor_dm_node_id(config), item.data);
     item.data[2] = DM_CMD_W_REG;                          // 写寄存器命令字
-    item.data[3] = reg_addr;                      // 寄存器地址
+    item.data[3] = register_address;                      // 寄存器地址
     item.data[4] = (data) & 0xFF;
     item.data[5] = (data >> 8) & 0xFF;
     item.data[6] = (data >> 16) & 0xFF;
     item.data[7] = (data >> 24) & 0xFF;
-    int ret = can_send(cfg->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("[dm_motor_err] Failed to send write register command: %d", ret);
-    }
-    return ret;
+    return can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
 }
 
 /**
  * @brief 存储寄存器数据到达妙电机的非易失性存储中
  *
- * @param dev
- * @param reg_addr
- * @return int
+ * @param dev 已初始化的达妙电机设备。
+ * @param register_address 寄存器地址。
+ * @return 成功提交为 0，提交失败为负错误码。
  */
-static inline int motor_dm_store(const struct device *dev, uint8_t reg_addr)
+int motor_dm_store(const struct device *dev, uint8_t register_address)
 {
-    motor_dm_cfg_t *cfg = (motor_dm_cfg_t *)dev->config;
-    if(cfg == NULL)
-    {
-        LOG_ERR("[dm_motor_err] Device is NULL");
-        return -EINVAL;
-    }
+    const motor_dm_config_t *config = motor_dm_config(dev);
     struct can_frame item = {0};
     item.flags = 0;
     item.dlc = 4;
     item.id = DM_CMD_RW_REG_ID;     // 达妙存储寄存器的报文ID
-    item.data[0] = (cfg->tx_id) & 0xFF;             // CANID的低8位
-    item.data[1] = (cfg->tx_id >> 8) & 0xFF;    // CANID的高8位
+    sys_put_le16(motor_dm_node_id(config), item.data);
     item.data[2] = DM_CMD_STORE;                          // 存储命令字
-    item.data[3] = reg_addr;                      // 寄存器地址
-    int ret = can_send(cfg->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("[dm_motor_err] Failed to send store command: %d", ret);
-    }
-    return ret;
+    item.data[3] = register_address;                      // 寄存器地址
+    return can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
 }
 
 
 /**
- * @brief 达妙电机使能函数
+ * @brief 提交使能命令，帧 ID 与当前控制模式相同，末字节为 0xFC。
  *
- * @param dev
- * @return int
+ * @param dev 已初始化的达妙电机设备。
+ * @return 成功提交为 0，提交失败为负错误码。
  */
 static inline int motor_dm_enable(const struct device *dev)
 {
-    motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
-    motor_dm_cfg_t *cfg = (motor_dm_cfg_t *)dev->config;
-    if(data == NULL || cfg == NULL)
-    {
-        LOG_ERR("[dm_motor_err] Device data or config is NULL");
-        return -EINVAL;
-    }
+    const motor_dm_config_t *config = motor_dm_config(dev);
     struct can_frame item = {0};
-    item.id = cfg->tx_id;
+    item.id = config->tx_id;
     item.flags = 0;
     item.dlc = 8;
     item.data[0] = 0xFF;
@@ -365,30 +301,20 @@ static inline int motor_dm_enable(const struct device *dev)
     item.data[5] = 0xFF;
     item.data[6] = 0xFF;
     item.data[7] = 0xFC;     // 达妙电机使能命令
-    int ret = can_send(cfg->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("[dm_motor_err] Failed to send enable command: %d", ret);
-    }
-    return ret;
+    return can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
 }
 
 /**
- * @brief 达妙电机失能函数
+ * @brief 提交失能命令，帧 ID 与当前控制模式相同，末字节为 0xFD。
  *
- * @param dev
- * @return int
+ * @param dev 已初始化的达妙电机设备。
+ * @return 成功提交为 0，提交失败为负错误码。
  */
 static inline int motor_dm_disable(const struct device *dev)
 {
-    motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
-    motor_dm_cfg_t *cfg = (motor_dm_cfg_t *)dev->config;
-    if(data == NULL || cfg == NULL)
-    {
-        LOG_ERR("[dm_motor_err] Device data or config is NULL");
-        return -EINVAL;
-    }
+    const motor_dm_config_t *config = motor_dm_config(dev);
     struct can_frame item = {0};
-    item.id = cfg->tx_id;
+    item.id = config->tx_id;
     item.flags = 0;
     item.dlc = 8;
     item.data[0] = 0xFF;
@@ -399,29 +325,20 @@ static inline int motor_dm_disable(const struct device *dev)
     item.data[5] = 0xFF;
     item.data[6] = 0xFF;
     item.data[7] = 0xFD;     // 达妙电机失能命令
-    int ret = can_send(cfg->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("[dm_motor_err] Failed to send disable command: %d", ret);
-    }
-    return ret;
+    return can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
 }
 
 /**
- * @brief 达妙电机保存零点的函数
+ * @brief 提交保存当前位置为零点的命令，末字节为 0xFE。
  *
- * @param dev
- * @return int
+ * @param dev 已初始化的达妙电机设备。
+ * @return 成功提交为 0，提交失败为负错误码。
  */
-static inline int motor_dm_save_zero_pos(const struct device *dev)
+int motor_dm_save_zero_pos(const struct device *dev)
 {
-    motor_dm_cfg_t *cfg = (motor_dm_cfg_t *)dev->config;
-    if(cfg == NULL)
-    {
-        LOG_ERR("[dm_motor_err] Device data or config is NULL");
-        return -EINVAL;
-    }
+    const motor_dm_config_t *config = motor_dm_config(dev);
     struct can_frame item = {0};
-    item.id = cfg->tx_id;
+    item.id = config->tx_id;
     item.flags = 0;
     item.dlc = 8;
     item.data[0] = 0xFF;
@@ -433,29 +350,28 @@ static inline int motor_dm_save_zero_pos(const struct device *dev)
     item.data[6] = 0xFF;
     item.data[7] = 0xFE;     // 达妙电机保存
 
-    int ret = can_send(cfg->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("[dm_motor_err] Failed to send save zero command: %d", ret);
+    int ret = can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
+    if (ret == 0) {
+        motor_dm_data_t *data = dev->data;
+        k_spinlock_key_t key = k_spin_lock(&data->lock);
+        data->zero_requested = true;
+        data->motor_data.rx_data.valid_mask = 0;
+        k_spin_unlock(&data->lock, key);
     }
     return ret;
 }
 
 /**
- * @brief 达妙电机清楚错误的函数
+ * @brief 提交清除故障命令，帧 ID 与当前控制模式相同，末字节为 0xFB。
  *
- * @param dev
- * @return int
+ * @param dev 已初始化的达妙电机设备。
+ * @return 成功提交为 0，提交失败为负错误码。
  */
 static inline int motor_dm_clear_error(const struct device *dev)
 {
-    motor_dm_cfg_t *cfg = (motor_dm_cfg_t *)dev->config;
-    if(cfg == NULL)
-    {
-        LOG_ERR("[dm_motor_err] Device data or config is NULL");
-        return -EINVAL;
-    }
+    const motor_dm_config_t *config = motor_dm_config(dev);
     struct can_frame item = {0};
-    item.id = cfg->tx_id;
+    item.id = config->tx_id;
     item.flags = 0;
     item.dlc = 8;
     item.data[0] = 0xFF;
@@ -467,106 +383,99 @@ static inline int motor_dm_clear_error(const struct device *dev)
     item.data[6] = 0xFF;
     item.data[7] = 0xFB;     // 达妙电机清除错误
 
-    int ret = can_send(cfg->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
-    if (ret < 0) {
-        LOG_ERR("[dm_motor_err] Failed to send clear error command: %d", ret);
-    }
-    return ret;
+    return can_send(config->can_dev, &item, K_NO_WAIT, motor_dm_one_shot_cb, NULL);
 }
 
 
 /**
- * @brief MIT控制模式。建议看达妙电机的相关文档，理解MIT控制模式的原理和参数含义后再使用这个函数进行控制。
+ * @brief 缓存 MIT 模式的 8 字节控制帧，按固件端点限幅并量化为 16/12/12/12/12 位。
  *
- * @param dev
- * @param pos
- * @param vel
- * @param Kp
- * @param Kd
- * @param Tq
- * @return int
+ * @param dev 配置为 MIT 模式的达妙电机设备。
+ * @param pos 电机侧位置给定，单位 degree。
+ * @param vel 电机侧角速度给定，单位 degree/s。
+ * @param position_kp 位置误差的比例增益，手册范围 0～500。
+ * @param position_kd 速度误差的阻尼增益，手册范围 0～5。
+ * @param torque 前馈扭矩给定，单位 N·m。
  */
-static inline int motor_dm_mit_ctrl(const struct device *dev, float pos, float vel, float Kp, float Kd, float Tq)
+void motor_dm_encode_mit_command(const struct device *dev, float pos, float vel,
+                                 float position_kp, float position_kd, float torque)
 {
-    motor_dm_cfg_t *cfg = (motor_dm_cfg_t *)dev->config;
-    motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
-    if(cfg == NULL || data == NULL)
-    {
-        LOG_ERR("[dm_motor_err] Device config or data is NULL");
-        return -EINVAL;
+    const motor_dm_config_t *config = motor_dm_config(dev);
+    bool valid = config->control_mode == MOTOR_DM_MODE_MIT && isfinite(pos) && isfinite(vel) &&
+                 isfinite(position_kp) && isfinite(position_kd) && isfinite(torque);
+    __ASSERT(valid, "Invalid DM MIT command or control mode");
+    if (!valid) {
+        /* Preserve the last valid frame when assertions are disabled. */
+        return;
     }
-
-    data->motor_data.tx_data[0] = (float_to_uint(pos, cfg->param_limit.pos_min, cfg->param_limit.pos_max, 16) >> 8) & 0xFF;
-    data->motor_data.tx_data[1] = float_to_uint(pos, cfg->param_limit.pos_min, cfg->param_limit.pos_max, 16) & 0xFF;
-    data->motor_data.tx_data[2] = (float_to_uint(vel, cfg->param_limit.vel_min, cfg->param_limit.vel_max, 12) >> 4) & 0xFF;
-    data->motor_data.tx_data[3] = ((float_to_uint(vel, cfg->param_limit.vel_min, cfg->param_limit.vel_max, 12) & 0x0F) << 4)
-                                | ((float_to_uint(Kp, cfg->param_limit.kp_min, cfg->param_limit.kp_max, 12) >> 8) & 0x0F);
-    data->motor_data.tx_data[4] = float_to_uint(Kp, cfg->param_limit.kp_min, cfg->param_limit.kp_max, 12) & 0xFF;
-    data->motor_data.tx_data[5] = (float_to_uint(Kd, cfg->param_limit.kd_min, cfg->param_limit.kd_max, 12) >> 4) & 0xFF;
-    data->motor_data.tx_data[6] = ((float_to_uint(Kd, cfg->param_limit.kd_min, cfg->param_limit.kd_max, 12) & 0x0F) << 4)
-                                | ((float_to_uint(Tq, cfg->param_limit.tq_min, cfg->param_limit.tq_max, 12) >> 8) & 0x0F);
-    data->motor_data.tx_data[7] = float_to_uint(Tq, cfg->param_limit.tq_min, cfg->param_limit.tq_max, 12) & 0xFF;
-    return 0;
+    motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
+    const float protocol_pos = pos * 0.01745329252F;
+    const float protocol_vel = vel * 0.01745329252F;
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
+    data->motor_data.tx_data[0] = (float_to_uint(protocol_pos, config->parameter_limits.position_min, config->parameter_limits.position_max, 16) >> 8) & 0xFF;
+    data->motor_data.tx_data[1] = float_to_uint(protocol_pos, config->parameter_limits.position_min, config->parameter_limits.position_max, 16) & 0xFF;
+    data->motor_data.tx_data[2] = (float_to_uint(protocol_vel, config->parameter_limits.velocity_min, config->parameter_limits.velocity_max, 12) >> 4) & 0xFF;
+    data->motor_data.tx_data[3] = ((float_to_uint(protocol_vel, config->parameter_limits.velocity_min, config->parameter_limits.velocity_max, 12) & 0x0F) << 4)
+                                | ((float_to_uint(position_kp, config->parameter_limits.kp_min, config->parameter_limits.kp_max, 12) >> 8) & 0x0F);
+    data->motor_data.tx_data[4] = float_to_uint(position_kp, config->parameter_limits.kp_min, config->parameter_limits.kp_max, 12) & 0xFF;
+    data->motor_data.tx_data[5] = (float_to_uint(position_kd, config->parameter_limits.kd_min, config->parameter_limits.kd_max, 12) >> 4) & 0xFF;
+    data->motor_data.tx_data[6] = ((float_to_uint(position_kd, config->parameter_limits.kd_min, config->parameter_limits.kd_max, 12) & 0x0F) << 4)
+                                | ((float_to_uint(torque, config->parameter_limits.torque_min, config->parameter_limits.torque_max, 12) >> 8) & 0x0F);
+    data->motor_data.tx_data[7] = float_to_uint(torque, config->parameter_limits.torque_min, config->parameter_limits.torque_max, 12) & 0xFF;
+    k_spin_unlock(&data->lock, key);
 }
 
 /**
- * @brief 达妙电机位置速度控制函数
+ * @brief 缓存位置速度模式的 8 字节小端浮点控制帧。
  *
- * @param dev
- * @param pos
- * @param vel 这个速度是梯形加速度运行下的最高速度，也就是匀速段的速度值。
- * @return int
+ * @param dev 配置为位置速度模式的达妙电机设备，发送 ID 为 CAN_ID + 0x100。
+ * @param pos 电机侧目标位置，单位 degree。
+ * @param vel 梯形速度曲线的匀速段速度上限，单位 degree/s。
  */
-static inline int motor_dm_posvel_ctrl(const struct device *dev, float pos, float vel)
+void motor_dm_position_velocity_control(const struct device *dev, float pos, float vel)
 {
-    motor_dm_cfg_t *cfg = (motor_dm_cfg_t *)dev->config;
-    motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
-    if(cfg == NULL || data == NULL)
-    {
-        LOG_ERR("[dm_motor_err] Device config or data is NULL");
-        return -EINVAL;
+    bool valid = motor_dm_config(dev)->control_mode == MOTOR_DM_MODE_POSITION_SPEED &&
+                 isfinite(pos) && isfinite(vel);
+    __ASSERT(valid, "Invalid DM position-speed command or control mode");
+    if (!valid) {
+        /* Preserve the last valid frame when assertions are disabled. */
+        return;
     }
+    motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
 
-    uint8_t *pbuf,*vbuf;
-    pbuf = (uint8_t *)&pos;
-    vbuf = (uint8_t *)&vel;
-    data->motor_data.tx_data[0] = *pbuf;
-    data->motor_data.tx_data[1] = *(pbuf + 1);
-    data->motor_data.tx_data[2] = *(pbuf + 2);
-    data->motor_data.tx_data[3] = *(pbuf + 3);
-    data->motor_data.tx_data[4] = *vbuf;
-    data->motor_data.tx_data[5] = *(vbuf + 1);
-    data->motor_data.tx_data[6] = *(vbuf + 2);
-    data->motor_data.tx_data[7] = *(vbuf + 3);
-    return 0;
-
+    const float protocol_pos = pos * 0.01745329252F;
+    const float protocol_vel = vel * 0.01745329252F;
+    uint32_t pos_bits, vel_bits;
+    memcpy(&pos_bits, &protocol_pos, sizeof(pos_bits));
+    memcpy(&vel_bits, &protocol_vel, sizeof(vel_bits));
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
+    sys_put_le32(pos_bits, &data->motor_data.tx_data[0]);
+    sys_put_le32(vel_bits, &data->motor_data.tx_data[4]);
+    k_spin_unlock(&data->lock, key);
 }
 
 /**
- * @brief 达妙电机速度控制模式，需要注意这个报文的dlc应该是4
+ * @brief 缓存纯速度模式的 4 字节小端浮点控制帧。
  *
- * @param dev
- * @param vel
- * @return int
+ * @param dev 配置为纯速度模式的达妙电机设备，发送 ID 为 CAN_ID + 0x200。
+ * @param vel 电机侧角速度给定，单位 degree/s。
  */
-static inline int motor_dm_vel_ctrl(const struct device *dev, float vel)
+void motor_dm_velocity_control(const struct device *dev, float vel)
 {
-    motor_dm_cfg_t *cfg = (motor_dm_cfg_t *)dev->config;
-    motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
-    if(cfg == NULL || data == NULL)
-    {
-        LOG_ERR("[dm_motor_err] Device config or data is NULL");
-        return -EINVAL;
+    bool valid = motor_dm_config(dev)->control_mode == MOTOR_DM_MODE_SPEED && isfinite(vel);
+    __ASSERT(valid, "Invalid DM speed command or control mode");
+    if (!valid) {
+        /* Preserve the last valid frame when assertions are disabled. */
+        return;
     }
+    motor_dm_data_t *data = (motor_dm_data_t *)dev->data;
 
-    uint8_t *vbuf;
-    vbuf = (uint8_t *)&vel;
-    data->motor_data.tx_data[0] = *vbuf;
-    data->motor_data.tx_data[1] = *(vbuf + 1);
-    data->motor_data.tx_data[2] = *(vbuf + 2);
-    data->motor_data.tx_data[3] = *(vbuf + 3);
-    return 0;
-
+    const float protocol_vel = vel * 0.01745329252F;
+    uint32_t vel_bits;
+    memcpy(&vel_bits, &protocol_vel, sizeof(vel_bits));
+    k_spinlock_key_t key = k_spin_lock(&data->lock);
+    sys_put_le32(vel_bits, data->motor_data.tx_data);
+    k_spin_unlock(&data->lock, key);
 }
 
 #ifdef __cplusplus
