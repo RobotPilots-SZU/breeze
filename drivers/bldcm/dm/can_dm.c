@@ -10,6 +10,8 @@
 #define DT_DRV_COMPAT rp_dm_can_motor
 
 #include "dm_protocol.h"
+#include <drivers/bldcm/bldcm.h>
+#include <math.h>
 #include "angle_sample.h"
 #include <zephyr/sys/util_macro.h>
 #include <string.h>

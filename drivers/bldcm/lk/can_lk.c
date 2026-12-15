@@ -10,7 +10,8 @@
 #include "lk_protocol.h"
 #include "angle_sample.h"
 #include <zephyr/sys/util_macro.h>
-#include <errno.h>
+#include <drivers/bldcm/bldcm.h>
+#include <math.h>
 #include <string.h>
 #include <stddef.h>
 #include <zephyr/devicetree.h>

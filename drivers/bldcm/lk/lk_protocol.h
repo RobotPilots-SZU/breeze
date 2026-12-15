@@ -9,6 +9,7 @@
 #include <zephyr/sys/minmax.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/drivers/can.h>
+#include <math.h>
 #include <string.h>
 
 #define LOG_LEVEL CONFIG_BLDCM_LOG_LEVEL

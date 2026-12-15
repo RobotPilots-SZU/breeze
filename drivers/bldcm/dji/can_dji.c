@@ -14,6 +14,7 @@
 #include <zephyr/sys/util.h>
 #include <zephyr/sys/util_macro.h>
 #include <errno.h>
+#include <math.h>
 #include <string.h>
 #include <stddef.h>
 
