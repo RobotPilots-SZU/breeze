@@ -12,6 +12,8 @@ extern "C" {
 #endif
 
 #include <drivers/bldcm/bldcm_dm.h>
+#include <drivers/bldcm/bldcm.h>
+#include <math.h>
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
